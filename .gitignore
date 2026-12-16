@@ -1,0 +1,11 @@
+# Hemligheter / miljövariabler
+.env
+*.key
+
+# Utdatafiler / rapporter
+*.csv
+report*.txt
+
+# Temporära filer
+*.tmp
+*.swp
