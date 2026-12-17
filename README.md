@@ -14,7 +14,7 @@ suspected attackers. Maps to MITRE ATT&CK T1110 (Brute Force).
 
 ## Flowchart
 
-![Flowchart of Portvakten's logic](flowchart.png)
+![Flowchart of Portvakten's logic](Flowchart.png)
 
 Blue = core function, yellow = extension (automatic blocking).
 
