@@ -1,2 +1,63 @@
-# portvakten
-SSH brute-force detector
+# Portvakten
+
+An SSH brute-force detector written in Bash. Portvakten reads a log file, counts
+failed SSH logins per IP address, and flags the ones that exceed a threshold - a
+simple way to spot brute-force attacks against SSH.
+
+## Purpose and goals
+
+Servers with SSH open to the internet face constant automated login attempts
+(brute force). The log files are long and hard to read by hand. Portvakten
+automates the analysis: it finds the IP addresses responsible for an unusual
+number of failed attempts, so an administrator can quickly see which ones are
+suspected attackers. Maps to MITRE ATT&CK T1110 (Brute Force).
+
+## Flowchart
+
+![Flowchart of Portvakten's logic](flowchart.png)
+
+Blue = core function, yellow = extension (automatic blocking).
+
+## System requirements, installation and usage
+
+**Requirements:** Linux with Bash and GNU grep (for `grep -oP`). Runs as a normal user.
+
+**Installation:**
+```bash
+git clone https://github.com/hannangs/portvakten.git
+cd portvakten
+chmod +x portvakten.sh
+```
+
+**Usage:**
+```bash
+# Analyse a log file with threshold 5
+./portvakten.sh -f test-auth.log -t 5
+
+# Defaults: /var/log/auth.log and threshold 5
+./portvakten.sh
+
+# Help and version
+./portvakten.sh --help
+./portvakten.sh --version
+```
+
+## Flags
+
+| Flag | Long form | Description | Default |
+|---|---|---|---|
+| `-f` | `--fil` | Log file to analyse | `/var/log/auth.log` |
+| `-t` | `--troskel` | Failed attempts before an alert | `5` |
+| `-v` | `--version` | Show version and exit | |
+| `-h` | `--help` | Show help text and exit | |
+
+Invalid input (missing file, non-numeric threshold, unknown flag) prints a clear
+error message to stderr and exits with code 1 - no uncontrolled crashes.
+
+## Example run
+
+![Portvakten running](demo.png)
+
+Portvakten flags IP addresses over the threshold, most attempts first. The IP is
+taken from after "from" in the log line, which protects against log injection (an
+attacker using another IP as the username).
