@@ -22,7 +22,7 @@ counts failed SSH logins per IP, and flags IP addresses that exceed a threshold.
 - Language is Bash; the script must pass `shellcheck` with no warnings.
 - Always quote variables (`"$VAR"`) to avoid word-splitting.
 - Exit codes: `0` on success/help/version, `1` on any error. No uncontrolled crashes.
-- Errors go to stderr (`>&2`) with a clear `[FEL] ...` message.
+- Errors go to stderr (`>&2`) with a clear `[ERROR] ...` message.
 - Each section has a short comment explaining why, in the existing style.
 - Take the IP from after `from` in the log line (never the first IP-looking token)
   to avoid log injection.
@@ -48,7 +48,7 @@ Agents MUST:
 Before opening a pull request, run and confirm:
 - `shellcheck portvakten.sh` — no warnings
 - `./portvakten.sh -f test-auth.log -t 5` — flags 203.0.113.42 and 192.0.2.55
-- `./portvakten.sh -f saknas.log` — prints an error and exits 1
+- `./portvakten.sh -f missing.log` — prints an error and exits 1
 - `./portvakten.sh -t abc -f test-auth.log` — rejects the non-numeric threshold, exits 1
 
 A change is acceptable only when shellcheck is clean, the script still flags the

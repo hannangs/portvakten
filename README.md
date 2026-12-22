@@ -46,8 +46,8 @@ chmod +x portvakten.sh
 
 | Flag | Long form | Description | Default |
 |---|---|---|---|
-| `-f` | `--fil` | Log file to analyse | `/var/log/auth.log` |
-| `-t` | `--troskel` | Failed attempts before an alert | `5` |
+| `-f` | `--file` | Log file to analyse | `/var/log/auth.log` |
+| `-t` | `--threshold` | Failed attempts before an alert | `5` |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
