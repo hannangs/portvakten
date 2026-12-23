@@ -42,12 +42,24 @@ chmod +x portvakten.sh
 ./portvakten.sh --version
 ```
 
+### Real-time monitoring
+
+Watch a log file for new failed logins and alert as an IP crosses the threshold.
+Use `Ctrl+C` to stop.
+
+```bash
+./portvakten.sh -f /var/log/auth.log -t 5 --follow
+```
+
+![Live monitoring alert](example-run_follow.png)
+
 ## Flags
 
 | Flag | Long form | Description | Default |
 |---|---|---|---|
 | `-f` | `--file` | Log file to analyse | `/var/log/auth.log` |
 | `-t` | `--threshold` | Failed attempts before an alert | `5` |
+| `-w` | `--follow` | Watch the log in real time with tail -F; Ctrl+C to stop | off |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
@@ -55,6 +67,8 @@ Invalid input (missing file, non-numeric threshold, unknown flag) prints a clear
 error message to stderr and exits with code 1 - no uncontrolled crashes.
 
 ## Example run
+
+One-time scan (`demo.png`):
 
 ![Portvakten running](demo.png)
 
