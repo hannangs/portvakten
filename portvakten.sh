@@ -36,8 +36,22 @@ HELP
 # --- Parse command-line flags ---
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -f|--file)        LOGFILE="$2"; shift 2 ;;
-        -t|--threshold)   THRESHOLD="$2"; shift 2 ;;
+        -f|--file)
+            # Check that a value follows before reading $2, otherwise shift 2
+            # would loop forever on the last argument.
+            if [ $# -lt 2 ]; then
+                echo "[ERROR] Option $1 requires a value." >&2
+                exit 1
+            fi
+            LOGFILE="$2"; shift 2
+            ;;
+        -t|--threshold)
+            if [ $# -lt 2 ]; then
+                echo "[ERROR] Option $1 requires a value." >&2
+                exit 1
+            fi
+            THRESHOLD="$2"; shift 2
+            ;;
         -w|--follow)      FOLLOW=1; shift ;;
         -v|--version)     echo "Portvakten $VERSION"; exit 0 ;;
         -h|--help)        show_help; exit 0 ;;
@@ -56,10 +70,17 @@ if [ ! -f "$LOGFILE" ]; then
     exit 1
 fi
 
-# The threshold must be a positive integer, otherwise the numeric
-# comparison further down ([ "$count" -gt "$THRESHOLD" ]) breaks.
-if ! [[ "$THRESHOLD" =~ ^[0-9]+$ ]]; then
-    echo "[ERROR] Threshold must be a positive integer: $THRESHOLD" >&2
+# It must also be readable; check this before follow mode so tail never
+# silently waits on a file we cannot read.
+if [ ! -r "$LOGFILE" ]; then
+    echo "[ERROR] Log file is not readable: $LOGFILE" >&2
+    exit 1
+fi
+
+# The threshold must be a positive integer between 1 and 999999999, otherwise
+# the numeric comparison further down ([ "$count" -gt "$THRESHOLD" ]) breaks.
+if ! [[ "$THRESHOLD" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "[ERROR] Threshold must be a positive integer between 1 and 999999999: $THRESHOLD" >&2
     exit 1
 fi
 
@@ -71,12 +92,13 @@ echo "=================================================="
 echo ""
 
 # Extract the source IP from a failed-login log line.
-# grep -oP 'from \K[0-9.]+' takes the IP that comes after "from".
-# \K drops everything matched before it, so the IP is always read from a
-# fixed position in the line - not from attacker-controlled text elsewhere
-# (e.g. an IP placed in the username field). This is the log-injection guard.
+# The pattern anchors to the real "from <IP> port" field and validates each
+# IPv4 octet (0-255), so attacker-controlled text elsewhere in the line (e.g.
+# an IP placed in the username field) cannot spoof the source. \K drops the
+# "from " prefix and (?= port ) requires the following port field.
+# Portvakten is IPv4-only by design. This is the log-injection guard.
 extract_ip() {
-    printf '%s\n' "$1" | grep -oP 'from \K[0-9.]+'
+    printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )'
 }
 
 # --- Analysis ---
@@ -125,10 +147,12 @@ else
     # One-time mode (default): scan the whole file and report IPs that exceed
     # the threshold. This is the original v1.0 behaviour.
     # 1. grep "Failed password"      keep only failed SSH login lines
-    # 2. extract_ip                  take the IP after "from" (log-injection guard)
+    # 2. extract_ip                  validate and take the IP after "from" (log-injection guard)
     # 3. sort | uniq -c | sort -rn   count attempts per IP, most frequent first
     grep "Failed password" "$LOGFILE" \
-      | grep -oP 'from \K[0-9.]+' \
+      | while IFS= read -r line; do
+            extract_ip "$line"
+        done \
       | sort | uniq -c | sort -rn \
       | while read -r count ip; do
             # Flag any IP with more failed attempts than the threshold.
