@@ -11,8 +11,9 @@ TOTAL_LINES="${STRESS_LINES:-50000}"
 THRESHOLD="${STRESS_THRESHOLD:-5}"
 NORMAL_PER_RANGE=200
 ATTACKER_IPS=("203.0.113.11" "203.0.113.12" "203.0.113.13" "203.0.113.14" "203.0.113.15")
-FAKE_IPS=("203.0.113.201" "203.0.113.202" "203.0.113.203" "203.0.113.204"
-          "203.0.113.205" "203.0.113.206" "203.0.113.207" "203.0.113.208")
+# One fake IP must appear on more than THRESHOLD lines, otherwise a detector that
+# naively extracts every "from <ip>" would still never flag it.
+FAKE_IPS=("203.0.113.201")
 USERS=(root admin kali guest)
 
 # --- Options ---
@@ -56,8 +57,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 # --- Validate configuration before creating anything ---
-if ! [[ "$TOTAL_LINES" =~ ^[1-9][0-9]*$ ]] || ! [[ "$THRESHOLD" =~ ^[1-9][0-9]{0,8}$ ]]; then
-    echo "[ERROR] Lines must be a positive integer and threshold 1..999999999." >&2
+if ! [[ "$TOTAL_LINES" =~ ^[1-9][0-9]{0,8}$ ]] || ! [[ "$THRESHOLD" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "[ERROR] Lines and threshold must be integers in 1..999999999." >&2
     exit 1
 fi
 
@@ -66,14 +67,15 @@ for (( octet=1; octet<=NORMAL_PER_RANGE; octet++ )); do
     NORMAL_IPS+=("192.0.2.$octet" "198.51.100.$octet")
 done
 NORMAL_LINES=$(( ${#NORMAL_IPS[@]} * (THRESHOLD - 1) ))
-MIN_LINES=$(( NORMAL_LINES + ${#ATTACKER_IPS[@]} * (THRESHOLD + 1) ))
+INJECTED_LINES=$((THRESHOLD + 5))
+MIN_LINES=$(( NORMAL_LINES + ${#ATTACKER_IPS[@]} * (THRESHOLD + 1) + INJECTED_LINES ))
 if [ "$TOTAL_LINES" -lt "$MIN_LINES" ]; then
     echo "[ERROR] Need at least $MIN_LINES lines for threshold $THRESHOLD (got $TOTAL_LINES)." >&2
     exit 1
 fi
 
 # --- Temp files are always removed, including on failure or interrupt ---
-if [ -d /tmp/opencode ]; then
+if [ -d /tmp/opencode ] && [ -w /tmp/opencode ]; then
     TMP_ROOT=/tmp/opencode
 else
     TMP_ROOT="${TMPDIR:-/tmp}"
@@ -98,6 +100,7 @@ trap 'exit 143' TERM
 # --- Generate synthetic log: normals below threshold, attackers above it ---
 echo "[*] Generating $TOTAL_LINES synthetic log lines (threshold $THRESHOLD)..."
 seq_no=0
+injected=0
 {
     for (( idx=0; idx<${#NORMAL_IPS[@]}; idx++ )); do
         ip="${NORMAL_IPS[$idx]}"
@@ -108,15 +111,8 @@ seq_no=0
             pid=$((1000 + seq_no % 5000))
             port=$((40000 + seq_no % 20000))
             user="${USERS[$((seq_no % ${#USERS[@]}))]}"
-            # Plant a fake "from <ip>" in the username field of a few lines.
-            # The real source IP still follows the final "from ... port " field.
-            if [ "$idx" -lt "${#FAKE_IPS[@]}" ] && [ "$try" -eq 1 ]; then
-                printf 'Dec 25 09:%02d:%02d host sshd[%d]: Failed password for invalid user from %s from %s port %d ssh2\n' \
-                    "$hhmm" "$ss" "$pid" "${FAKE_IPS[$idx]}" "$ip" "$port"
-            else
-                printf 'Dec 25 09:%02d:%02d host sshd[%d]: Failed password for %s from %s port %d ssh2\n' \
-                    "$hhmm" "$ss" "$pid" "$user" "$ip" "$port"
-            fi
+            printf 'Dec 25 09:%02d:%02d host sshd[%d]: Failed password for %s from %s port %d ssh2\n' \
+                "$hhmm" "$ss" "$pid" "$user" "$ip" "$port"
         done
     done
 
@@ -133,11 +129,22 @@ seq_no=0
             pid=$((1000 + seq_no % 5000))
             port=$((40000 + seq_no % 20000))
             user="${USERS[$((seq_no % ${#USERS[@]}))]}"
-            printf 'Dec 25 09:%02d:%02d host sshd[%d]: Failed password for %s from %s port %d ssh2\n' \
-                "$hhmm" "$ss" "$pid" "$user" "$ip" "$port"
+            # Plant one fake "from <ip>" in the username field of more than
+            # THRESHOLD attacker lines. The real source IP still follows the
+            # final "from ... port " field, so the log-injection guard must
+            # ignore the fake IP even though it appears often enough to alert.
+            if [ "$injected" -lt "$INJECTED_LINES" ]; then
+                printf 'Dec 25 09:%02d:%02d host sshd[%d]: Failed password for invalid user from %s from %s port %d ssh2\n' \
+                    "$hhmm" "$ss" "$pid" "${FAKE_IPS[0]}" "$ip" "$port"
+                injected=$((injected + 1))
+            else
+                printf 'Dec 25 09:%02d:%02d host sshd[%d]: Failed password for %s from %s port %d ssh2\n' \
+                    "$hhmm" "$ss" "$pid" "$user" "$ip" "$port"
+            fi
         done
     done
 } > "$TMP_LOG"
+[ "$seq_no" -eq "$TOTAL_LINES" ] && [ "$injected" -eq "$INJECTED_LINES" ]
 
 # --- Run Portvakten and measure elapsed time ---
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -160,14 +167,15 @@ printf '%s\n' "${NORMAL_IPS[@]}" | sort -u > "$NORMALS"
 printf '%s\n' "${FAKE_IPS[@]}" | sort -u > "$INJECTED"
 
 FAILURES=()
+expected_total=$(wc -l < "$EXPECTED")
 attacker_flagged=$(comm -12 "$EXPECTED" "$FLAGGED" | wc -l)
 normal_flagged=$(comm -12 "$NORMALS" "$FLAGGED" | wc -l)
 fake_flagged=$(comm -12 "$INJECTED" "$FLAGGED" | wc -l)
 missing="$(comm -23 "$EXPECTED" "$FLAGGED")"
 unexpected="$(comm -13 "$EXPECTED" "$FLAGGED")"
 
-if [ "$attacker_flagged" -ne "${#ATTACKER_IPS[@]}" ]; then
-    FAILURES+=("Only $attacker_flagged/${#ATTACKER_IPS[@]} attacker IPs flagged; missing: ${missing:-none}")
+if [ "$attacker_flagged" -ne "$expected_total" ]; then
+    FAILURES+=("Only $attacker_flagged/$expected_total attacker IPs flagged; missing: ${missing:-none}")
 fi
 if [ "$normal_flagged" -ne 0 ]; then
     FAILURES+=("$normal_flagged normal IP(s) incorrectly flagged: $(comm -12 "$NORMALS" "$FLAGGED" | tr '\n' ' ')")
@@ -185,9 +193,9 @@ echo "=== Stress test summary ==="
 echo " Log lines:    $seq_no"
 echo " Threshold:    $THRESHOLD"
 echo " Run time:     ${elapsed}s"
-echo " Attackers:    $attacker_flagged/${#ATTACKER_IPS[@]} flagged (expected all)"
+echo " Attackers:    $attacker_flagged/$expected_total flagged (expected all)"
 echo " Normal IPs:   $normal_flagged/${#NORMAL_IPS[@]} flagged (expected 0)"
-echo " Injected IPs: $fake_flagged/${#FAKE_IPS[@]} flagged (expected 0)"
+echo " Injected IPs: $fake_flagged/${#FAKE_IPS[@]} flagged (expected 0; $injected injected lines)"
 if [ "${#FAILURES[@]}" -eq 0 ]; then
     echo "[PASS] All stress-test assertions passed."
     exit 0
@@ -199,6 +207,7 @@ for failure in "${FAILURES[@]}"; do
 done
 echo " Captured Portvakten output:"
 cat "$TMP_OUT"
+# Clean up explicitly here so the EXIT trap does not have to run on this path.
 cleanup
 trap - EXIT
 exit 1
