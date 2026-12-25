@@ -6,12 +6,13 @@
 #
 # Author: Hannangs
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
-THRESHOLD=5                   # Failed attempts before an IP is flagged; override with -t/--threshold
+THRESHOLD=5                   # Matched auth-event lines before an IP is flagged; override with -t/--threshold
 FOLLOW=0                      # Watch the log in real time when set to 1; enable with -w/--follow
+INCLUDE_PREAUTH=0             # Also count [preauth] disconnect lines; enable with -p/--include-preauth
 
 # --- Help text ---
 show_help() {
@@ -22,14 +23,20 @@ Usage: ./portvakten.sh [OPTIONS]
 
 Options:
   -f, --file <path>         Log file to analyse (default: /var/log/auth.log)
-  -t, --threshold <count>   Failed attempts before an alert (default: 5)
+  -t, --threshold <count>   Matched auth-event lines before an alert (default: 5)
   -w, --follow              Watch the log in real time (tail -F); exit with Ctrl+C
+  -p, --include-preauth     Also count [preauth] disconnect lines (noisy; default: off)
   -v, --version             Show version and exit
   -h, --help                Show this help text and exit
+
+Counted by default: "Failed password" and "Invalid user ... from ..." lines.
+With --include-preauth, "[preauth]" disconnect lines are counted too. One
+attempt = one matched auth-event line; successful logins are never counted.
 
 Examples:
   ./portvakten.sh -f test-auth.log -t 5
   ./portvakten.sh -f /var/log/auth.log -t 5 --follow
+  ./portvakten.sh -f /var/log/auth.log -t 5 --include-preauth
 HELP
 }
 
@@ -52,8 +59,9 @@ while [[ $# -gt 0 ]]; do
             fi
             THRESHOLD="$2"; shift 2
             ;;
-        -w|--follow)      FOLLOW=1; shift ;;
-        -v|--version)     echo "Portvakten $VERSION"; exit 0 ;;
+        -w|--follow)          FOLLOW=1; shift ;;
+        -p|--include-preauth) INCLUDE_PREAUTH=1; shift ;;
+        -v|--version)         echo "Portvakten $VERSION"; exit 0 ;;
         -h|--help)        show_help; exit 0 ;;
         *)
             echo "[ERROR] Unknown option: $1" >&2
@@ -91,6 +99,29 @@ echo " Log file: $LOGFILE | Threshold: $THRESHOLD attempts"
 echo "=================================================="
 echo ""
 
+# Shared predicate for SSH auth-event lines, used by both one-time and --follow
+# modes so their event selection cannot drift. One attempt = one matched
+# auth-event line; per-connection/PID de-duplication is out of scope.
+is_ssh_auth_event() {
+    local line="$1"
+
+    # Successful logins are never counted as attempts, even if they contain
+    # "from" or other matching text.
+    [[ "$line" == *"Accepted password"* || "$line" == *"Accepted publickey"* ]] && return 1
+
+    if [[ "$line" == *"Failed password"* ]]; then
+        return 0
+    fi
+    if [[ "$line" == *"Invalid user "* && "$line" == *" from "* ]]; then
+        return 0
+    fi
+    # Pre-auth disconnects are optional because they are noisy (see README).
+    if [ "$INCLUDE_PREAUTH" -eq 1 ] && [[ "$line" == *"[preauth]"* ]]; then
+        return 0
+    fi
+    return 1
+}
+
 # Extract the source IP from a failed-login log line.
 # The pattern anchors to the real "from <IP> port" field and validates each
 # IPv4 octet (0-255), so attacker-controlled text elsewhere in the line (e.g.
@@ -117,15 +148,15 @@ if [ "$FOLLOW" -eq 1 ]; then
     }
     trap cleanup INT TERM
 
-    echo "[*] Watching $LOGFILE for new failed logins (Ctrl+C to stop)..."
+    echo "[*] Watching $LOGFILE for new SSH auth events (Ctrl+C to stop)..."
     echo ""
 
     # tail -n 0 -F follows the file by name (handles log rotation) and only
     # reads lines appended after we start. Process substitution keeps the while
     # loop in the current shell so COUNTS/ALERTED persist between lines.
     while IFS= read -r line; do
-        # Keep only failed SSH login lines.
-        [[ "$line" == *"Failed password"* ]] || continue
+        # Use the same event predicate as one-time mode; one matched line = one attempt.
+        is_ssh_auth_event "$line" || continue
 
         ip=$(extract_ip "$line")
         [ -z "$ip" ] && continue
@@ -136,7 +167,7 @@ if [ "$FOLLOW" -eq 1 ]; then
 
         # Alert once per IP, at the moment it crosses the threshold.
         if [ "$count" -gt "$THRESHOLD" ] && [ -z "${ALERTED["$ip"]:-}" ]; then
-            echo "[!] Suspected attacker: $ip  ($count failed attempts)"
+            echo "[!] Suspected attacker: $ip  ($count attempts)"
             ALERTED["$ip"]=1
         fi
     done < <(tail -n 0 -F "$LOGFILE" 2>/dev/null)
@@ -145,19 +176,19 @@ if [ "$FOLLOW" -eq 1 ]; then
     cleanup
 else
     # One-time mode (default): scan the whole file and report IPs that exceed
-    # the threshold. This is the original v1.0 behaviour.
-    # 1. grep "Failed password"      keep only failed SSH login lines
+    # the threshold, using the same predicate and IP guard as --follow mode.
+    # 1. is_ssh_auth_event           keep only counted SSH auth-event lines
     # 2. extract_ip                  validate and take the IP after "from" (log-injection guard)
     # 3. sort | uniq -c | sort -rn   count attempts per IP, most frequent first
-    grep "Failed password" "$LOGFILE" \
-      | while IFS= read -r line; do
-            extract_ip "$line"
-        done \
+    while IFS= read -r line || [ -n "$line" ]; do
+        is_ssh_auth_event "$line" || continue
+        extract_ip "$line"
+    done < "$LOGFILE" \
       | sort | uniq -c | sort -rn \
       | while read -r count ip; do
-            # Flag any IP with more failed attempts than the threshold.
+            # Flag any IP with more matched attempts than the threshold.
             if [ "$count" -gt "$THRESHOLD" ]; then
-                echo "[!] Suspected attacker: $ip  ($count failed attempts)"
+                echo "[!] Suspected attacker: $ip  ($count attempts)"
             fi
         done
 
