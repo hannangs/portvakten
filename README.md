@@ -75,3 +75,28 @@ One-time scan (`demo.png`):
 Portvakten flags IP addresses over the threshold, most attempts first. The IP is
 taken from after "from" in the log line, which protects against log injection (an
 attacker using another IP as the username).
+
+## Testing
+
+Run the stress-test harness to generate a large synthetic auth log (50,000 lines
+by default, using documentation IP ranges only), measure the run time, and verify
+that every attacker IP is flagged with its exact per-IP attempt count while normal
+IPs and the injected fake IP are not:
+
+```bash
+./tests/stress-test.sh
+```
+
+Optional: `./tests/stress-test.sh -n 100000 -t 5` (or set `STRESS_LINES` and
+`STRESS_THRESHOLD`).
+
+To run the full generate + detect + assert cycle at several sizes in one run and
+print a size -> run time summary table, use `--sizes` with a space-separated list
+(overrides `-n` / `STRESS_LINES`; every size must meet the minimum for the
+threshold):
+
+```bash
+./tests/stress-test.sh --sizes "10000 100000"
+```
+
+The harness cleans up its temporary files afterwards.
