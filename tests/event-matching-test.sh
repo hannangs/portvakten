@@ -19,7 +19,7 @@ cleanup() {
         kill "$FOLLOW_PID" 2>/dev/null || true
         wait "$FOLLOW_PID" 2>/dev/null || true
     fi
-    rm -f -- "$TMP_DIR"/*
+    rm -f -- "${TMP_DIR:?}"/*
     rmdir -- "$TMP_DIR" 2>/dev/null || true
 }
 trap cleanup EXIT
