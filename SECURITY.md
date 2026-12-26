@@ -20,8 +20,4 @@ Portvakten reads local log files only. It does not send data anywhere.
 ## Reporting
 Found a problem? Please open an issue on this repository.
 
-Title: Add SECURITY.md
-
-Description:
-
 https://github.com/hannangs/portvakten
