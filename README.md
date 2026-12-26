@@ -34,6 +34,9 @@ chmod +x portvakten.sh
 # Analyse a log file with threshold 5
 ./portvakten.sh -f test-auth.log -t 5
 
+# Include [preauth] disconnect lines (noisier)
+./portvakten.sh -f /var/log/auth.log -t 5 --include-preauth
+
 # Defaults: /var/log/auth.log and threshold 5
 ./portvakten.sh
 
@@ -42,13 +45,37 @@ chmod +x portvakten.sh
 ./portvakten.sh --version
 ```
 
+### Counted SSH auth events
+
+Both one-time mode and `--follow` use the same predicate (`is_ssh_auth_event`):
+
+- **By default:** lines containing `Failed password` (password failures) and lines
+  containing `Invalid user ` together with ` from ` (invalid-user attempts).
+- **With `-p` / `--include-preauth`:** additionally lines containing `[preauth]`
+  that have the `from <ip> port` field, such as
+  `Received disconnect from <ip> port ... [preauth]` and
+  `Disconnected from <ip> port ... [preauth]`.
+- **Never counted:** successful logins (`Accepted password`, `Accepted publickey`).
+
+**One attempt = one matched auth-event line** that yields an IPv4 source from the
+real `from <ip> port` field (the unchanged log-injection guard). Only lines with
+that `from <ip> port` structure are counted; lines without it are skipped, even
+if they match an auth event above. Per-connection/PID de-duplication is out of
+scope: a single connection can produce several counted lines.
+
+**False-positive trade-off:** `[preauth]` disconnect lines are noisy. Legitimate
+clients that drop mid-handshake, health checks and NAT gateways can generate many
+disconnects from one IP and cross the threshold. Keep `--include-preauth` off
+unless you accept that extra noise; it is off by default.
+
 ### Real-time monitoring
 
-Watch a log file for new failed logins and alert as an IP crosses the threshold.
-Use `Ctrl+C` to stop.
+Watch a log file for new SSH auth events and alert as an IP crosses the threshold.
+Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnects.
 
 ```bash
 ./portvakten.sh -f /var/log/auth.log -t 5 --follow
+./portvakten.sh -f /var/log/auth.log -t 5 --follow --include-preauth
 ```
 
 ![Live monitoring alert](example-run_follow.png)
@@ -58,8 +85,9 @@ Use `Ctrl+C` to stop.
 | Flag | Long form | Description | Default |
 |---|---|---|---|
 | `-f` | `--file` | Log file to analyse | `/var/log/auth.log` |
-| `-t` | `--threshold` | Failed attempts before an alert | `5` |
+| `-t` | `--threshold` | Matched auth-event lines before an alert | `5` |
 | `-w` | `--follow` | Watch the log in real time with tail -F; Ctrl+C to stop | off |
+| `-p` | `--include-preauth` | Also count `[preauth]` disconnect lines (noisy) | off |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
@@ -87,16 +115,22 @@ IPs and the injected fake IP are not:
 ./tests/stress-test.sh
 ```
 
-Optional: `./tests/stress-test.sh -n 100000 -t 5` (or set `STRESS_LINES` and
-`STRESS_THRESHOLD`).
+Optional: `./tests/stress-test.sh -n 100000 -t 5` (or set `STRESS_LINES` and `STRESS_THRESHOLD`).
 
 To run the full generate + detect + assert cycle at several sizes in one run and
 print a size -> run time summary table, use `--sizes` with a space-separated list
-(overrides `-n` / `STRESS_LINES`; every size must meet the minimum for the
+(overrides `-n` / `STRESS_LINES`); every size must meet the minimum for the
 threshold):
 
 ```bash
 ./tests/stress-test.sh --sizes "10000 100000"
+```
+
+For event matching, successful-login exclusion, and log-injection regression
+checks (RFC 5737 IPs only):
+
+```bash
+./tests/event-matching-test.sh
 ```
 
 The harness cleans up its temporary files afterwards.

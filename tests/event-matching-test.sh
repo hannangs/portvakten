@@ -1,0 +1,204 @@
+#!/bin/bash
+#
+# Regression tests for Portvakten SSH auth-event matching and the unchanged
+# from<ip>port log-injection guard. Uses RFC 5737 documentation IPs only.
+set -euo pipefail
+export LC_ALL=C
+
+if [ -d /tmp/opencode ] && [ -w /tmp/opencode ]; then
+    TMP_ROOT=/tmp/opencode
+else
+    TMP_ROOT="${TMPDIR:-/tmp}"
+fi
+TMP_DIR="$(mktemp -d "$TMP_ROOT/portvakten-events.XXXXXX")"
+FOLLOW_PID=""
+
+cleanup() {
+    # Stop any follow-mode process, then remove only our own temp files.
+    if [ -n "$FOLLOW_PID" ]; then
+        kill "$FOLLOW_PID" 2>/dev/null || true
+        wait "$FOLLOW_PID" 2>/dev/null || true
+    fi
+    rm -f -- "${TMP_DIR:?}"/*
+    rmdir -- "$TMP_DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+THRESHOLD=5
+OUT="$TMP_DIR/detector.out"
+FAILURES=()
+
+pass() { echo "[PASS] $1"; }
+fail() { FAILURES+=("$1"); echo "[FAIL] $1"; }
+
+# Write $2 copies of a line template (%%N%% = line number, %%PORT%% = port).
+write_lines() {
+    local out="$1" count="$2" template="$3" i line
+    : > "$out"
+    for (( i=1; i<=count; i++ )); do
+        line="${template//%%N%%/$i}"
+        line="${line//%%PORT%%/$((40000 + i))}"
+        printf '%s\n' "$line" >> "$out"
+    done
+}
+
+run_detector() {
+    ./portvakten.sh -f "$1" -t "$THRESHOLD" "${@:2}" > "$OUT" 2>&1
+}
+
+assert_flagged() {
+    if grep -qF "Suspected attacker: $1 " "$OUT"; then
+        pass "$2"
+    else
+        fail "$2"
+    fi
+}
+
+assert_not_flagged() {
+    if grep -qF "Suspected attacker: $1 " "$OUT"; then
+        fail "$2"
+    else
+        pass "$2"
+    fi
+}
+
+assert_error_exit1() {
+    local desc="$1" status=0
+    shift
+    "$@" > "$OUT" 2>&1 || status=$?
+    if [ "$status" -eq 1 ] && grep -q '^\[ERROR\]' "$OUT"; then
+        pass "$desc"
+    else
+        fail "$desc (exit=$status)"
+    fi
+}
+
+echo "=== Event-matching regression tests (threshold $THRESHOLD) ==="
+
+# 1. "Invalid user ... from ..." lines alone must be counted by default.
+LOG_INVALID="$TMP_DIR/invalid-user.log"
+write_lines "$LOG_INVALID" 6 \
+    'Dec 25 10:00:%%N%% host sshd[1201]: Invalid user admin from 203.0.113.10 port %%PORT%%'
+run_detector "$LOG_INVALID"
+assert_flagged 203.0.113.10 'Invalid user ... from lines above -t are counted by default'
+
+# 2. [preauth] disconnect lines alone must be ignored unless -p is set.
+LOG_PREAUTH="$TMP_DIR/preauth.log"
+{
+    for (( i=1; i<=3; i++ )); do
+        printf 'Dec 25 10:01:0%d host sshd[1301]: Received disconnect from 203.0.113.20 port %d:11: Bye Bye [preauth]\n' "$i" "$((40000 + i * 2 - 1))"
+        printf 'Dec 25 10:01:0%d host sshd[1301]: Disconnected from 203.0.113.20 port %d [preauth]\n' "$i" "$((40000 + i * 2))"
+    done
+    # No "from <ip> port" structure -> skipped by extract_ip() even with -p.
+    printf 'Dec 25 10:01:04 host sshd[1301]: Connection closed by 203.0.113.20 port 40099 [preauth]\n'
+} > "$LOG_PREAUTH"
+run_detector "$LOG_PREAUTH"
+assert_not_flagged 203.0.113.20 '[preauth] lines are ignored without --include-preauth'
+run_detector "$LOG_PREAUTH" --include-preauth
+assert_flagged 203.0.113.20 '[preauth] lines are counted with --include-preauth'
+run_detector "$LOG_PREAUTH" -p
+assert_flagged 203.0.113.20 'short flag -p enables [preauth] lines'
+
+# 3. Injection regression: fake IP in username / disconnect-reason fields.
+LOG_INJ_USER="$TMP_DIR/inject-username.log"
+write_lines "$LOG_INJ_USER" 7 \
+    'Dec 25 10:02:%%N%% host sshd[1401]: Invalid user from 203.0.113.99 from 203.0.113.30 port %%PORT%%'
+run_detector "$LOG_INJ_USER" --include-preauth
+assert_flagged 203.0.113.30 'injection (Invalid user username): real source flagged'
+assert_not_flagged 203.0.113.99 'injection (Invalid user username): fake IP NOT flagged'
+
+LOG_INJ_REASON="$TMP_DIR/inject-reason.log"
+write_lines "$LOG_INJ_REASON" 7 \
+    'Dec 25 10:03:%%N%% host sshd[1501]: Received disconnect from 203.0.113.40 port %%PORT%%:11: reason from 203.0.113.98 [preauth]'
+run_detector "$LOG_INJ_REASON" -p
+assert_flagged 203.0.113.40 'injection ([preauth] disconnect reason): real source flagged'
+assert_not_flagged 203.0.113.98 'injection ([preauth] disconnect reason): fake IP NOT flagged'
+
+# 4. Successful logins never increment counts, even when mixed with failures.
+LOG_ACCEPTED="$TMP_DIR/accepted.log"
+write_lines "$LOG_ACCEPTED" 7 \
+    'Dec 25 10:04:%%N%% host sshd[1601]: Accepted password for root from 203.0.113.50 port %%PORT%% ssh2'
+run_detector "$LOG_ACCEPTED" --include-preauth
+assert_not_flagged 203.0.113.50 'Accepted password lines are never counted (even with -p)'
+
+LOG_PUBLICKEY="$TMP_DIR/publickey.log"
+write_lines "$LOG_PUBLICKEY" 7 \
+    'Dec 25 10:04:%%N%% host sshd[1601]: Accepted publickey for root from 203.0.113.51 port %%PORT%% ssh2'
+run_detector "$LOG_PUBLICKEY" --include-preauth
+assert_not_flagged 203.0.113.51 'Accepted publickey lines are never counted (even with -p)'
+
+LOG_MIXED="$TMP_DIR/mixed.log"
+{
+    for (( i=1; i<=4; i++ )); do
+        printf 'Dec 25 10:04:1%d host sshd[1602]: Invalid user root from 203.0.113.52 port %d\n' "$i" "$((41000 + i))"
+        printf 'Dec 25 10:04:2%d host sshd[1602]: Accepted password for root from 203.0.113.52 port %d ssh2\n' "$i" "$((42000 + i))"
+    done
+} > "$LOG_MIXED"
+run_detector "$LOG_MIXED" --include-preauth
+assert_not_flagged 203.0.113.52 'Accepted password lines do not increment Invalid user counts'
+
+# 5. Existing checks still pass.
+run_detector test-auth.log
+assert_flagged 203.0.113.42 'existing check: test-auth.log flags 203.0.113.42'
+assert_flagged 192.0.2.55 'existing check: test-auth.log flags 192.0.2.55'
+assert_not_flagged 198.51.100.7 'existing check: test-auth.log does not flag 198.51.100.7'
+assert_error_exit1 'existing check: missing log file exits 1' ./portvakten.sh -f missing.log
+assert_error_exit1 'existing check: non-numeric threshold exits 1' ./portvakten.sh -t abc -f test-auth.log
+
+# 6. --follow uses the same predicate as one-time mode.
+LOG_FOLLOW="$TMP_DIR/follow.log"
+FOLLOW_OUT="$TMP_DIR/follow.out"
+: > "$LOG_FOLLOW"
+./portvakten.sh -f "$LOG_FOLLOW" -t 2 --follow > "$FOLLOW_OUT" 2>&1 &
+FOLLOW_PID=$!
+sleep 0.3
+{
+    for (( i=1; i<=3; i++ )); do
+        printf 'Dec 25 10:05:0%d host sshd[1701]: Invalid user admin from 203.0.113.60 port %d\n' "$i" "$((43000 + i))"
+        printf 'Dec 25 10:05:0%d host sshd[1701]: Accepted password for root from 203.0.113.61 port %d ssh2\n' "$i" "$((44000 + i))"
+        printf 'Dec 25 10:05:0%d host sshd[1701]: Disconnected from 203.0.113.62 port %d [preauth]\n' "$i" "$((45000 + i))"
+    done
+} >> "$LOG_FOLLOW"
+for (( i=0; i<30; i++ )); do
+    if grep -qF 'Suspected attacker: 203.0.113.60 ' "$FOLLOW_OUT"; then break; fi
+    sleep 0.1
+done
+OUT="$FOLLOW_OUT"
+assert_flagged 203.0.113.60 '--follow shares predicate: Invalid user lines flagged'
+assert_not_flagged 203.0.113.61 '--follow: Accepted password lines never flagged'
+assert_not_flagged 203.0.113.62 '--follow without -p: [preauth] lines ignored'
+kill "$FOLLOW_PID" 2>/dev/null || true
+wait "$FOLLOW_PID" 2>/dev/null || true
+FOLLOW_PID=""
+
+: > "$LOG_FOLLOW"
+./portvakten.sh -f "$LOG_FOLLOW" -t 2 --follow -p > "$FOLLOW_OUT" 2>&1 &
+FOLLOW_PID=$!
+sleep 0.3
+for (( i=1; i<=3; i++ )); do
+    printf 'Dec 25 10:06:0%d host sshd[1702]: Disconnected from 203.0.113.62 port %d [preauth]\n' "$i" "$((46000 + i))" >> "$LOG_FOLLOW"
+done
+for (( i=0; i<30; i++ )); do
+    if grep -qF 'Suspected attacker: 203.0.113.62 ' "$FOLLOW_OUT"; then break; fi
+    sleep 0.1
+done
+OUT="$FOLLOW_OUT"
+assert_flagged 203.0.113.62 '--follow with -p: [preauth] lines counted'
+kill "$FOLLOW_PID" 2>/dev/null || true
+wait "$FOLLOW_PID" 2>/dev/null || true
+FOLLOW_PID=""
+
+echo ""
+if [ "${#FAILURES[@]}" -eq 0 ]; then
+    echo "[PASS] All event-matching tests passed."
+    exit 0
+fi
+echo "[FAIL] ${#FAILURES[@]} check(s) failed."
+# Clean up explicitly here so the EXIT trap does not have to run on this path.
+cleanup
+trap - EXIT
+exit 1
