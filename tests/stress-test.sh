@@ -205,9 +205,9 @@ run_size() {
     echo "[*] Size $size: Portvakten run time: ${elapsed}s"
 
     # --- Parse reported counts from Portvakten's output ---
-    # Output format: "[!] Suspected attacker: <ip>  (<n> failed attempts)"
+    # Output format: "[!] Suspected attacker: <ip>  (<n> [failed ]attempts)"
     while IFS= read -r line; do
-        if [[ "$line" =~ ^\[!\]\ Suspected\ attacker:\ ([0-9.]+)[[:space:]]+\(([0-9]+)\ failed\ attempts\) ]]; then
+        if [[ "$line" =~ ^\[!\]\ Suspected\ attacker:\ ([0-9.]+)[[:space:]]+\(([0-9]+)[[:space:]]+(failed[[:space:]]+)?attempts\) ]]; then
             ACTUAL_COUNTS["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
         fi
     done < "$TMP_OUT"

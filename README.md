@@ -51,15 +51,17 @@ Both one-time mode and `--follow` use the same predicate (`is_ssh_auth_event`):
 
 - **By default:** lines containing `Failed password` (password failures) and lines
   containing `Invalid user ` together with ` from ` (invalid-user attempts).
-- **With `-p` / `--include-preauth`:** additionally lines containing `[preauth]`,
-  such as `Received disconnect from ... [preauth]`, `Connection closed by ...
-  [preauth]` and `Disconnected from ... [preauth]`.
+- **With `-p` / `--include-preauth`:** additionally lines containing `[preauth]`
+  that have the `from <ip> port` field, such as
+  `Received disconnect from <ip> port ... [preauth]` and
+  `Disconnected from <ip> port ... [preauth]`.
 - **Never counted:** successful logins (`Accepted password`, `Accepted publickey`).
 
 **One attempt = one matched auth-event line** that yields an IPv4 source from the
-real `from <ip> port` field (the unchanged log-injection guard). Lines without
-that structure are skipped. Per-connection/PID de-duplication is out of scope:
-a single connection can produce several counted lines.
+real `from <ip> port` field (the unchanged log-injection guard). Only lines with
+that `from <ip> port` structure are counted; lines without it are skipped, even
+if they match an auth event above. Per-connection/PID de-duplication is out of
+scope: a single connection can produce several counted lines.
 
 **False-positive trade-off:** `[preauth]` disconnect lines are noisy. Legitimate
 clients that drop mid-handshake, health checks and NAT gateways can generate many
