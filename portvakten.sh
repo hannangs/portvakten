@@ -136,7 +136,10 @@ extract_ip() {
     local ips
     ips=$(printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )')
     [ -z "$ips" ] && return
-    if [[ "$1" == *"Received disconnect"* || "$1" == *"Disconnected"* ]]; then
+    # Only a disconnect line when the keyword is in sshd's own event position
+    # (right after "sshd[pid]: "), so a disconnect keyword planted in an
+    # attacker-controlled username cannot flip the branch to "first".
+    if [[ "$1" =~ sshd\[[0-9]+\]:[[:space:]](Received[[:space:]]disconnect|Disconnected)[[:space:]]from[[:space:]] ]]; then
         printf '%s\n' "${ips%%$'\n'*}"   # real source is first on disconnect lines
     else
         printf '%s\n' "${ips##*$'\n'}"   # real source is last on username lines

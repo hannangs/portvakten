@@ -139,6 +139,17 @@ run_detector "$LOG_INJ_REASON_PORT" -p
 assert_flagged 203.0.113.41 'injection (disconnect reason with fake "from IP port"): real source flagged'
 assert_not_flagged 192.0.2.98 'injection (disconnect reason with fake "from IP port"): fake IP NOT flagged'
 
+# 3d. Branch-flip bypass: a disconnect keyword planted in the USERNAME must not
+# flip the line-type branch to "first". The keyword only counts in sshd's own
+# event position (right after "sshd[pid]: "), so this stays a username line and
+# the real source is still taken last.
+LOG_INJ_FLIP="$TMP_DIR/inject-branch-flip.log"
+write_lines "$LOG_INJ_FLIP" 7 \
+    'Dec 25 10:07:%%N%% host sshd[1801]: Invalid user Received disconnect from 192.0.2.99 port 22 from 203.0.113.31 port %%PORT%%'
+run_detector "$LOG_INJ_FLIP"
+assert_flagged 203.0.113.31 'injection (disconnect keyword in username): real source flagged'
+assert_not_flagged 192.0.2.99 'injection (disconnect keyword in username): fake IP NOT flagged'
+
 # 4. Successful logins never increment counts, even when mixed with failures.
 LOG_ACCEPTED="$TMP_DIR/accepted.log"
 write_lines "$LOG_ACCEPTED" 7 \
