@@ -103,20 +103,26 @@ echo ""
 # modes so their event selection cannot drift. One attempt = one matched
 # auth-event line; per-connection/PID de-duplication is out of scope.
 is_ssh_auth_event() {
-    local line="$1"
+    local line="$1" msg
 
-    # Successful logins are never counted as attempts, even if they contain
-    # "from" or other matching text.
-    [[ "$line" == *"Accepted password"* || "$line" == *"Accepted publickey"* ]] && return 1
+    # Classify by sshd's own message only: strip the syslog prefix up to and
+    # including the first "sshd[pid]: ". Otherwise attacker-controlled text (a
+    # username, a disconnect reason) could change the classification, e.g. an
+    # "Accepted ..." placed in a username could suppress a real Failed-password
+    # attempt from being counted.
+    msg=${line#*sshd\[}; msg=${msg#*]: }
 
-    if [[ "$line" == *"Failed password"* ]]; then
+    # Successful logins are never counted as attempts.
+    [[ "$msg" == "Accepted password for "* || "$msg" == "Accepted publickey for "* ]] && return 1
+
+    if [[ "$msg" == "Failed password "* ]]; then
         return 0
     fi
-    if [[ "$line" == *"Invalid user "* && "$line" == *" from "* ]]; then
+    if [[ "$msg" == "Invalid user "* && "$msg" == *" from "* ]]; then
         return 0
     fi
     # Pre-auth disconnects are optional because they are noisy (see README).
-    if [ "$INCLUDE_PREAUTH" -eq 1 ] && [[ "$line" == *"[preauth]"* ]]; then
+    if [ "$INCLUDE_PREAUTH" -eq 1 ] && [[ "$msg" == *"[preauth]"* ]]; then
         return 0
     fi
     return 1

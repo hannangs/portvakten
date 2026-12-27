@@ -141,6 +141,15 @@ LOG_MIXED="$TMP_DIR/mixed.log"
 run_detector "$LOG_MIXED" --include-preauth
 assert_not_flagged 203.0.113.52 'Accepted password lines do not increment Invalid user counts'
 
+# 4b. Detection-suppression: a crafted "Accepted ..." placed in an attacker's
+# username must not stop a real Failed-password attempt from being counted.
+# is_ssh_auth_event classifies by sshd's message, not attacker-controlled text.
+LOG_SUPPRESS="$TMP_DIR/suppress-username.log"
+write_lines "$LOG_SUPPRESS" 7 \
+    'Dec 25 10:09:%%N%% host sshd[2001]: Failed password for invalid user Accepted password from 203.0.113.70 port %%PORT%% ssh2'
+run_detector "$LOG_SUPPRESS"
+assert_flagged 203.0.113.70 'suppression: "Accepted ..." in a username does not hide a Failed-password attacker'
+
 # 5. Existing checks still pass.
 run_detector test-auth.log
 assert_flagged 203.0.113.42 'existing check: test-auth.log flags 203.0.113.42'
