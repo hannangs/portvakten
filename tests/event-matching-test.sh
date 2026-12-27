@@ -128,6 +128,17 @@ run_detector "$LOG_INJ_REASON" -p
 assert_flagged 203.0.113.40 'injection ([preauth] disconnect reason): real source flagged'
 assert_not_flagged 203.0.113.98 'injection ([preauth] disconnect reason): fake IP NOT flagged'
 
+# 3c. Harder reason injection: on disconnect lines the real "from IP port" is
+# FIRST and the client-influenced reason carries a fake "from IP port" AFTER it,
+# so a blanket "last match" rule would pick the fake. extract_ip must take the
+# real (first) source on disconnect lines.
+LOG_INJ_REASON_PORT="$TMP_DIR/inject-reason-port.log"
+write_lines "$LOG_INJ_REASON_PORT" 7 \
+    'Dec 25 10:05:%%N%% host sshd[1601]: Received disconnect from 203.0.113.41 port %%PORT%%:11: reason from 192.0.2.98 port 22 [preauth]'
+run_detector "$LOG_INJ_REASON_PORT" -p
+assert_flagged 203.0.113.41 'injection (disconnect reason with fake "from IP port"): real source flagged'
+assert_not_flagged 192.0.2.98 'injection (disconnect reason with fake "from IP port"): fake IP NOT flagged'
+
 # 4. Successful logins never increment counts, even when mixed with failures.
 LOG_ACCEPTED="$TMP_DIR/accepted.log"
 write_lines "$LOG_ACCEPTED" 7 \

@@ -122,16 +122,25 @@ is_ssh_auth_event() {
     return 1
 }
 
-# Extract the source IP from a failed-login log line.
-# The pattern anchors to a "from <IP> port" field and validates each IPv4 octet
-# (0-255). Attacker-controlled text (e.g. the username) can itself contain a
-# crafted "from <IP> port", so grep -oP may find more than one match; we take
-# the LAST one with "tail -n1". sshd always appends the real "from <IP> port"
-# after the username, so the final match is the true source and a spoofed field
-# planted earlier is ignored. \K drops the "from " prefix and (?= port ) requires
-# the following port field. Portvakten is IPv4-only by design. Log-injection guard.
+# Extract the source IP from an SSH auth log line.
+# grep -oP pulls every "from <IP> port" field, validating each IPv4 octet (0-255).
+# A line can hold more than one: attacker-controlled text (a username, or a
+# [preauth] disconnect reason) may carry a crafted "from <IP> port". sshd's real
+# field sits at a fixed position relative to the event text, so we pick by line
+# type: disconnect lines put the real source FIRST (a reason can follow it),
+# username-bearing lines put it LAST (the username precedes it). This keeps sshd's
+# own IP and ignores a planted one, using bash parameter expansion (no extra
+# subprocess). \K drops the "from " prefix, (?= port ) requires the port field.
+# Portvakten is IPv4-only by design. This is the log-injection guard.
 extract_ip() {
-    printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )' | tail -n1
+    local ips
+    ips=$(printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )')
+    [ -z "$ips" ] && return
+    if [[ "$1" == *"Received disconnect"* || "$1" == *"Disconnected"* ]]; then
+        printf '%s\n' "${ips%%$'\n'*}"   # real source is first on disconnect lines
+    else
+        printf '%s\n' "${ips##*$'\n'}"   # real source is last on username lines
+    fi
 }
 
 # --- Analysis ---
