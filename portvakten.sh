@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.3.0"
+VERSION="1.3.1"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -123,13 +123,15 @@ is_ssh_auth_event() {
 }
 
 # Extract the source IP from a failed-login log line.
-# The pattern anchors to the real "from <IP> port" field and validates each
-# IPv4 octet (0-255), so attacker-controlled text elsewhere in the line (e.g.
-# an IP placed in the username field) cannot spoof the source. \K drops the
-# "from " prefix and (?= port ) requires the following port field.
-# Portvakten is IPv4-only by design. This is the log-injection guard.
+# The pattern anchors to a "from <IP> port" field and validates each IPv4 octet
+# (0-255). Attacker-controlled text (e.g. the username) can itself contain a
+# crafted "from <IP> port", so grep -oP may find more than one match; we take
+# the LAST one with "tail -n1". sshd always appends the real "from <IP> port"
+# after the username, so the final match is the true source and a spoofed field
+# planted earlier is ignored. \K drops the "from " prefix and (?= port ) requires
+# the following port field. Portvakten is IPv4-only by design. Log-injection guard.
 extract_ip() {
-    printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )'
+    printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )' | tail -n1
 }
 
 # --- Analysis ---

@@ -111,6 +111,16 @@ run_detector "$LOG_INJ_USER" --include-preauth
 assert_flagged 203.0.113.30 'injection (Invalid user username): real source flagged'
 assert_not_flagged 203.0.113.99 'injection (Invalid user username): fake IP NOT flagged'
 
+# 3b. Harder injection: the fake IP in the username ALSO carries a trailing
+# "port", which passes a naive single-match (?= port ) guard. extract_ip must
+# still pick the real source, i.e. the last "from <IP> port" field sshd appends.
+LOG_INJ_PORT="$TMP_DIR/inject-username-port.log"
+write_lines "$LOG_INJ_PORT" 7 \
+    'Dec 25 10:02:%%N%% host sshd[1402]: Invalid user x from 192.0.2.99 port 22 from 203.0.113.31 port %%PORT%%'
+run_detector "$LOG_INJ_PORT"
+assert_flagged 203.0.113.31 'injection (fake "from IP port" in username): real source flagged'
+assert_not_flagged 192.0.2.99 'injection (fake "from IP port" in username): fake IP NOT flagged'
+
 LOG_INJ_REASON="$TMP_DIR/inject-reason.log"
 write_lines "$LOG_INJ_REASON" 7 \
     'Dec 25 10:03:%%N%% host sshd[1501]: Received disconnect from 203.0.113.40 port %%PORT%%:11: reason from 203.0.113.98 [preauth]'
