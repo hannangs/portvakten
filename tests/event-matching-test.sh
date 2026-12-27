@@ -111,12 +111,54 @@ run_detector "$LOG_INJ_USER" --include-preauth
 assert_flagged 203.0.113.30 'injection (Invalid user username): real source flagged'
 assert_not_flagged 203.0.113.99 'injection (Invalid user username): fake IP NOT flagged'
 
+# 3b. Harder injection: the fake IP in the username ALSO carries a trailing
+# "port", which passes a naive single-match (?= port ) guard. extract_ip must
+# still pick the real source, i.e. the last "from <IP> port" field sshd appends.
+LOG_INJ_PORT="$TMP_DIR/inject-username-port.log"
+write_lines "$LOG_INJ_PORT" 7 \
+    'Dec 25 10:02:%%N%% host sshd[1402]: Invalid user x from 192.0.2.99 port 22 from 203.0.113.31 port %%PORT%%'
+run_detector "$LOG_INJ_PORT"
+assert_flagged 203.0.113.31 'injection (fake "from IP port" in username): real source flagged'
+assert_not_flagged 192.0.2.99 'injection (fake "from IP port" in username): fake IP NOT flagged'
+
 LOG_INJ_REASON="$TMP_DIR/inject-reason.log"
 write_lines "$LOG_INJ_REASON" 7 \
     'Dec 25 10:03:%%N%% host sshd[1501]: Received disconnect from 203.0.113.40 port %%PORT%%:11: reason from 203.0.113.98 [preauth]'
 run_detector "$LOG_INJ_REASON" -p
 assert_flagged 203.0.113.40 'injection ([preauth] disconnect reason): real source flagged'
 assert_not_flagged 203.0.113.98 'injection ([preauth] disconnect reason): fake IP NOT flagged'
+
+# 3c. Harder reason injection: on disconnect lines the real "from IP port" is
+# FIRST and the client-influenced reason carries a fake "from IP port" AFTER it,
+# so a blanket "last match" rule would pick the fake. extract_ip must take the
+# real (first) source on disconnect lines.
+LOG_INJ_REASON_PORT="$TMP_DIR/inject-reason-port.log"
+write_lines "$LOG_INJ_REASON_PORT" 7 \
+    'Dec 25 10:05:%%N%% host sshd[1601]: Received disconnect from 203.0.113.41 port %%PORT%%:11: reason from 192.0.2.98 port 22 [preauth]'
+run_detector "$LOG_INJ_REASON_PORT" -p
+assert_flagged 203.0.113.41 'injection (disconnect reason with fake "from IP port"): real source flagged'
+assert_not_flagged 192.0.2.98 'injection (disconnect reason with fake "from IP port"): fake IP NOT flagged'
+
+# 3d. Branch-flip bypass: a disconnect keyword planted in the USERNAME must not
+# flip the line-type branch to "first". The keyword only counts in sshd's own
+# event position (right after "sshd[pid]: "), so this stays a username line and
+# the real source is still taken last.
+LOG_INJ_FLIP="$TMP_DIR/inject-branch-flip.log"
+write_lines "$LOG_INJ_FLIP" 7 \
+    'Dec 25 10:07:%%N%% host sshd[1801]: Invalid user Received disconnect from 192.0.2.99 port 22 from 203.0.113.31 port %%PORT%%'
+run_detector "$LOG_INJ_FLIP"
+assert_flagged 203.0.113.31 'injection (disconnect keyword in username): real source flagged'
+assert_not_flagged 192.0.2.99 'injection (disconnect keyword in username): fake IP NOT flagged'
+
+# 3e. Deeper branch-flip: a fake "sshd[pid]: Received disconnect" planted in the
+# username must not flip the branch either. The decision reads only the message
+# after the FIRST real "sshd[pid]: " prefix, so a planted prefix later is inert.
+LOG_INJ_PREFIX="$TMP_DIR/inject-fake-prefix.log"
+write_lines "$LOG_INJ_PREFIX" 7 \
+    'Dec 25 10:08:%%N%% host sshd[1801]: Invalid user x sshd[9999]: Received disconnect from 192.0.2.99 port 22 from 203.0.113.31 port %%PORT%%'
+run_detector "$LOG_INJ_PREFIX"
+assert_flagged 203.0.113.31 'injection (fake sshd[pid]: in username): real source flagged'
+assert_not_flagged 192.0.2.99 'injection (fake sshd[pid]: in username): fake IP NOT flagged'
 
 # 4. Successful logins never increment counts, even when mixed with failures.
 LOG_ACCEPTED="$TMP_DIR/accepted.log"

@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.3.0"
+VERSION="1.3.1"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -128,14 +128,31 @@ is_ssh_auth_event() {
     return 1
 }
 
-# Extract the source IP from a failed-login log line.
-# The pattern anchors to the real "from <IP> port" field and validates each
-# IPv4 octet (0-255), so attacker-controlled text elsewhere in the line (e.g.
-# an IP placed in the username field) cannot spoof the source. \K drops the
-# "from " prefix and (?= port ) requires the following port field.
+# Extract the source IP from an SSH auth log line.
+# grep -oP pulls every "from <IP> port" field, validating each IPv4 octet (0-255).
+# A line can hold more than one: attacker-controlled text (a username, or a
+# [preauth] disconnect reason) may carry a crafted "from <IP> port". sshd's real
+# field sits at a fixed position relative to the event text, so we pick by line
+# type: disconnect lines put the real source FIRST (a reason can follow it),
+# username-bearing lines put it LAST (the username precedes it). This keeps sshd's
+# own IP and ignores a planted one, using bash parameter expansion (no extra
+# subprocess). \K drops the "from " prefix, (?= port ) requires the port field.
 # Portvakten is IPv4-only by design. This is the log-injection guard.
 extract_ip() {
-    printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )'
+    local ips msg
+    ips=$(printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )')
+    [ -z "$ips" ] && return
+    # Decide by the real message only: strip the syslog prefix up to and
+    # including the first "sshd[pid]: ". A fake "sshd[...]: " or a disconnect
+    # keyword planted later in an attacker-controlled username therefore cannot
+    # flip the branch. Disconnect lines put the real source first; username
+    # lines put it last.
+    msg=${1#*sshd\[}; msg=${msg#*]: }
+    if [[ "$msg" == "Received disconnect from "* || "$msg" == "Disconnected from "* ]]; then
+        printf '%s\n' "${ips%%$'\n'*}"   # real source is first on disconnect lines
+    else
+        printf '%s\n' "${ips##*$'\n'}"   # real source is last on username lines
+    fi
 }
 
 # --- Analysis ---
