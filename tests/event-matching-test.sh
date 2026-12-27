@@ -150,6 +150,16 @@ run_detector "$LOG_INJ_FLIP"
 assert_flagged 203.0.113.31 'injection (disconnect keyword in username): real source flagged'
 assert_not_flagged 192.0.2.99 'injection (disconnect keyword in username): fake IP NOT flagged'
 
+# 3e. Deeper branch-flip: a fake "sshd[pid]: Received disconnect" planted in the
+# username must not flip the branch either. The decision reads only the message
+# after the FIRST real "sshd[pid]: " prefix, so a planted prefix later is inert.
+LOG_INJ_PREFIX="$TMP_DIR/inject-fake-prefix.log"
+write_lines "$LOG_INJ_PREFIX" 7 \
+    'Dec 25 10:08:%%N%% host sshd[1801]: Invalid user x sshd[9999]: Received disconnect from 192.0.2.99 port 22 from 203.0.113.31 port %%PORT%%'
+run_detector "$LOG_INJ_PREFIX"
+assert_flagged 203.0.113.31 'injection (fake sshd[pid]: in username): real source flagged'
+assert_not_flagged 192.0.2.99 'injection (fake sshd[pid]: in username): fake IP NOT flagged'
+
 # 4. Successful logins never increment counts, even when mixed with failures.
 LOG_ACCEPTED="$TMP_DIR/accepted.log"
 write_lines "$LOG_ACCEPTED" 7 \

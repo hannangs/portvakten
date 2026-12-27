@@ -133,13 +133,16 @@ is_ssh_auth_event() {
 # subprocess). \K drops the "from " prefix, (?= port ) requires the port field.
 # Portvakten is IPv4-only by design. This is the log-injection guard.
 extract_ip() {
-    local ips
+    local ips msg
     ips=$(printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )')
     [ -z "$ips" ] && return
-    # Only a disconnect line when the keyword is in sshd's own event position
-    # (right after "sshd[pid]: "), so a disconnect keyword planted in an
-    # attacker-controlled username cannot flip the branch to "first".
-    if [[ "$1" =~ sshd\[[0-9]+\]:[[:space:]](Received[[:space:]]disconnect|Disconnected)[[:space:]]from[[:space:]] ]]; then
+    # Decide by the real message only: strip the syslog prefix up to and
+    # including the first "sshd[pid]: ". A fake "sshd[...]: " or a disconnect
+    # keyword planted later in an attacker-controlled username therefore cannot
+    # flip the branch. Disconnect lines put the real source first; username
+    # lines put it last.
+    msg=${1#*sshd\[}; msg=${msg#*]: }
+    if [[ "$msg" == "Received disconnect from "* || "$msg" == "Disconnected from "* ]]; then
         printf '%s\n' "${ips%%$'\n'*}"   # real source is first on disconnect lines
     else
         printf '%s\n' "${ips##*$'\n'}"   # real source is last on username lines
