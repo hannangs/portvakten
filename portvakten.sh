@@ -159,7 +159,9 @@ function pick_ip(msg, want_first,    rest, field, ip, a, first, last) {
     if (!keep) next
 
     # Disconnect lines carry the real source first; username lines carry it last.
-    disc = (msg ~ /^Received disconnect / || msg ~ /^Disconnected /)
+    # Require the "from " that sshd always writes before the source IP, so a
+    # crafted reason planted after the keyword cannot flip the branch.
+    disc = (msg ~ /^Received disconnect from / || msg ~ /^Disconnected from /)
     ip = pick_ip(msg, disc)
     if (ip == "") next
 
@@ -174,14 +176,16 @@ function pick_ip(msg, want_first,    rest, field, ip, a, first, last) {
 }
 
 END {
-    # One-time: report flagged IPs, most frequent first (selection sort over the
-    # small flagged set).
+    # One-time: report flagged IPs, most frequent first, ties broken by IP so the
+    # output is stable run to run (selection sort over the small flagged set).
     if (!follow) {
         n = 0
         for (ip in counts) if (counts[ip] > threshold) fip[++n] = ip
         for (i = 1; i <= n; i++) {
             max = i
-            for (j = i + 1; j <= n; j++) if (counts[fip[j]] > counts[fip[max]]) max = j
+            for (j = i + 1; j <= n; j++)
+                if (counts[fip[j]] > counts[fip[max]] ||
+                    (counts[fip[j]] == counts[fip[max]] && fip[j] < fip[max])) max = j
             t = fip[i]; fip[i] = fip[max]; fip[max] = t
         }
         for (i = 1; i <= n; i++)
@@ -214,18 +218,21 @@ if [ "$FOLLOW" -eq 1 ]; then
     echo ""
 
     # mawk block-buffers piped input, so it would not process a slow tail -F
-    # trickle in real time. "-W interactive" makes it read line by line; probe for
-    # the flag first so we never pass an unsupported option to a different awk.
+    # trickle in real time. "-W interactive" makes it read line by line. mawk
+    # accepts the flag silently; gawk ignores it and prints an "unrecognized
+    # option" warning, so only pass it when the probe produces no output at all.
     AWK_IOPT=()
-    if awk -W interactive 'BEGIN { exit }' </dev/null 2>/dev/null; then
+    if [ -z "$(awk -W interactive 'BEGIN { exit }' </dev/null 2>&1)" ]; then
         AWK_IOPT=(-W interactive)
     fi
 
     # awk runs in the background and keeps the per-IP counters for the life of the
     # process, printing alerts live (fflush). The script then blocks in `wait`,
     # which lets the trap fire the instant a signal arrives; a foreground pipeline
-    # would defer it until tail -F returned, which never happens.
-    awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 "$AWK_ENGINE" <&3 &
+    # would defer it until tail -F returned, which never happens. LC_ALL=C makes
+    # awk treat the log as bytes, so odd bytes in an attacker-controlled username
+    # cannot trigger a locale warning or change matching.
+    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 "$AWK_ENGINE" <&3 &
     AWK_PID=$!
 
     # If tail exits on its own (e.g. the file becomes unreadable), awk reaches EOF
@@ -233,8 +240,9 @@ if [ "$FOLLOW" -eq 1 ]; then
     wait "$AWK_PID"
     cleanup
 else
-    # One-time mode (default): scan the whole file and report IPs over the threshold.
-    awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 "$AWK_ENGINE" "$LOGFILE"
+    # One-time mode (default): scan the whole file and report IPs over the
+    # threshold. LC_ALL=C keeps parsing byte-oriented (see the follow branch).
+    LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 "$AWK_ENGINE" "$LOGFILE"
     echo ""
     echo "[*] Analysis complete."
 fi
