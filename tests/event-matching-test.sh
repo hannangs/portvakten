@@ -200,6 +200,30 @@ assert_not_flagged 198.51.100.7 'existing check: test-auth.log does not flag 198
 assert_error_exit1 'existing check: missing log file exits 1' ./portvakten.sh -f missing.log
 assert_error_exit1 'existing check: non-numeric threshold exits 1' ./portvakten.sh -t abc -f test-auth.log
 
+# 5b. Modern OpenSSH logs per-connection auth under "sshd-session[pid]:" instead of
+# "sshd[pid]:". The prefix anchor must accept both, or every line on a current host
+# is skipped and nothing is ever detected.
+LOG_SESSION_INVALID="$TMP_DIR/session-invalid.log"
+write_lines "$LOG_SESSION_INVALID" 6 \
+    'Dec 25 10:10:%%N%% nalle-pi sshd-session[2100]: Invalid user admin from 203.0.113.80 port %%PORT%%'
+run_detector "$LOG_SESSION_INVALID"
+assert_flagged 203.0.113.80 'sshd-session prefix: Invalid user lines are detected'
+
+LOG_SESSION_FAILED="$TMP_DIR/session-failed.log"
+write_lines "$LOG_SESSION_FAILED" 6 \
+    'Dec 25 10:11:%%N%% nalle-pi sshd-session[2101]: Failed password for root from 203.0.113.81 port %%PORT%% ssh2'
+run_detector "$LOG_SESSION_FAILED"
+assert_flagged 203.0.113.81 'sshd-session prefix: Failed password lines are detected'
+
+# The injection guard must still hold under the sshd-session prefix: a planted
+# "sshd-session[...]:" in a username cannot shift the parse off sshd's real first prefix.
+LOG_SESSION_INJ="$TMP_DIR/session-injection.log"
+write_lines "$LOG_SESSION_INJ" 6 \
+    'Dec 25 10:12:%%N%% nalle-pi sshd-session[1]: Invalid user x sshd-session[9]: Received disconnect from 192.0.2.99 port 22 from 203.0.113.82 port %%PORT%%'
+run_detector "$LOG_SESSION_INJ"
+assert_flagged 203.0.113.82 'sshd-session prefix: injection still resolves to the real last IP'
+assert_not_flagged 192.0.2.99 'sshd-session prefix: planted fake IP is not flagged'
+
 # 6. --follow uses the same predicate as one-time mode.
 LOG_FOLLOW="$TMP_DIR/follow.log"
 FOLLOW_OUT="$TMP_DIR/follow.out"
