@@ -4,6 +4,12 @@ Portvakten is a working SSH brute-force detector. This roadmap sequences the pla
 work by dependency, so each phase builds on the one before it. Items map to tracked
 issues where they exist.
 
+Portvakten is a **detection and visibility** layer: it tells you when a host is being
+brute-forced, it does not block the attack (that is fail2ban's job). The goal is to run
+it for real as a monitoring layer on top of the actual controls (key-only SSH, patching,
+a strong master password). The roadmap is aimed at making it reliable and informative
+enough to trust in production.
+
 ## Phase 1: Foundation, single-pass parser
 
 Rewrite `extract_ip` and `is_ssh_auth_event` as a single pass (awk, or pure bash with
@@ -57,6 +63,9 @@ breakdown with the honeypot, when there is real data to point it at.
 ## Phase 5: Productionizing
 
 - A **systemd service unit** so follow mode runs as a managed, restart-on-crash service.
+- **Alerting / notifications**: turn a detection into something you actually find out
+  about, by email, a push (for example ntfy), or writing to syslog so existing monitoring
+  picks it up. Today it only prints to the terminal.
 - A **GitHub Actions CI pipeline** running the security checks (shellcheck and the test
   suites) on every pull request.
 
