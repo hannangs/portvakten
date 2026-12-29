@@ -4,7 +4,7 @@ Portvakten is a working SSH brute-force detector. This roadmap sequences the pla
 work by dependency, so each phase builds on the one before it. Items map to tracked
 issues where they exist.
 
-## Phase 1 — Foundation: single-pass parser
+## Phase 1: Foundation, single-pass parser
 
 Rewrite `extract_ip` and `is_ssh_auth_event` as a single pass (awk, or pure bash with
 no per-line subprocess).
@@ -15,7 +15,7 @@ no per-line subprocess).
 
 Everything else builds on this, so it comes first.
 
-## Phase 2 — Smarter detection (needs Phase 1)
+## Phase 2: Smarter detection (needs Phase 1)
 
 - **Time-windowed thresholds** (#15): count failures per IP within a sliding window
   (N failures in M minutes), fail2ban style, instead of counting cumulatively.
@@ -24,12 +24,37 @@ Everything else builds on this, so it comes first.
 
 These two pair naturally (both need the timestamp), so build them together.
 
-## Phase 3 — Enrichment and reach
+## Phase 3: Traffic statistics and visibility
+
+Summarise the traffic Portvakten already sees. Every count here is an aggregate, so it
+is not personal data under GDPR: the IP is read in memory only, the same way the
+detector already counts it, and is never stored or printed.
+
+- **Attack-type breakdown**: group attempts by what sshd actually reported, for example
+  password failures against existing users, invalid-user attempts (username
+  enumeration), and `[preauth]` disconnects (pre-auth scanning). This maps onto MITRE
+  T1110 (Brute Force) and needs no new data or dependency, so it is the first piece to
+  build. Two related stats fall out for free: the most-guessed usernames (root, admin,
+  test, and so on) and how many distinct usernames an attacker tried (a high count is an
+  enumeration signal).
+- **Country breakdown**: count attempts by the source IP's registered country. To stay
+  offline (so no IP is sent to any third party), look the IP up against a local GeoIP
+  database (for example MaxMind GeoLite2-Country or the DB-IP lite set) and keep only
+  the per-country totals. Two honest limits to document: it reports where the IP is
+  registered, which for attacks is often a hosting provider and not the operator; and it
+  shows nothing on the RFC 5737 sample logs, so it only becomes meaningful once the Pi
+  honeypot is collecting real traffic. It shares the offline-lookup concern with the
+  AbuseIPDB work in Phase 4, so the two can share plumbing.
+
+Build the attack-type breakdown first (local, demoable immediately); pair the country
+breakdown with the honeypot, when there is real data to point it at.
+
+## Phase 4: Enrichment and reach
 
 - **AbuseIPDB reputation** (#4): enrich flagged IPs with an external reputation lookup.
 - **IPv6 support** alongside the current IPv4-only parsing.
 
-## Phase 4 — Productionizing
+## Phase 5: Productionizing
 
 - A **systemd service unit** so follow mode runs as a managed, restart-on-crash service.
 - A **GitHub Actions CI pipeline** running the security checks (shellcheck and the test

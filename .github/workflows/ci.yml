@@ -1,0 +1,47 @@
+name: CI
+
+# The deterministic gate. On every pull request to main (and on main itself) this
+# runs shellcheck and the full test suite, so nothing can merge while the checks are
+# red. It does not replace review: an independent AI review and a human approval
+# still happen before merge (see AGENTS.md). This job only runs the objective checks.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    name: shellcheck and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Show tool versions
+        run: |
+          bash --version | head -1
+          shellcheck --version | sed -n '2p'
+          echo "awk: $(readlink -f "$(command -v awk)")"
+
+      - name: Lint with shellcheck
+        run: shellcheck portvakten.sh
+
+      - name: Make the script executable
+        run: chmod +x portvakten.sh
+
+      - name: AGENTS.md checks (expected IPs flagged, error cases exit 1)
+        run: |
+          ./portvakten.sh -f test-auth.log -t 5 | grep -q 'Suspected attacker: 203.0.113.42 '
+          ./portvakten.sh -f test-auth.log -t 5 | grep -q 'Suspected attacker: 192.0.2.55 '
+          if ./portvakten.sh -f missing.log >/dev/null 2>&1; then
+            echo "A missing log file must exit 1"; exit 1
+          fi
+          if ./portvakten.sh -t abc -f test-auth.log >/dev/null 2>&1; then
+            echo "A non-numeric threshold must exit 1"; exit 1
+          fi
+
+      - name: Event-matching and injection tests
+        run: bash tests/event-matching-test.sh
+
+      - name: Stress test (exact counts and injection)
+        run: bash tests/stress-test.sh --sizes "3000 6000"
