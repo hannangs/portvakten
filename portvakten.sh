@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.3.1"
+VERSION="1.4.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -86,7 +86,7 @@ if [ ! -r "$LOGFILE" ]; then
 fi
 
 # The threshold must be a positive integer between 1 and 999999999, otherwise
-# the numeric comparison further down ([ "$count" -gt "$THRESHOLD" ]) breaks.
+# the numeric comparison in the analysis engine breaks.
 if ! [[ "$THRESHOLD" =~ ^[1-9][0-9]{0,8}$ ]]; then
     echo "[ERROR] Threshold must be a positive integer between 1 and 999999999: $THRESHOLD" >&2
     exit 1
@@ -99,72 +99,115 @@ echo " Log file: $LOGFILE | Threshold: $THRESHOLD attempts"
 echo "=================================================="
 echo ""
 
-# Shared predicate for SSH auth-event lines, used by both one-time and --follow
-# modes so their event selection cannot drift. One attempt = one matched
-# auth-event line; per-connection/PID de-duplication is out of scope.
-is_ssh_auth_event() {
-    local line="$1" msg
+# --- Analysis engine (single pass in awk) ---
+# Both one-time and --follow mode feed lines through this one awk program, so
+# their event selection and IP guard can never drift. awk reads the stream in a
+# single process (no per-line subshell) and keeps its own per-IP counters, which
+# in --follow mode persist for the lifetime of the process without any shell
+# trick. All of the log-injection hardening lives here:
+#
+#   * Classify from sshd's own message only. match() finds the FIRST
+#     "sshd[pid]: " (leftmost), and we read the message after it, so a crafted
+#     username, disconnect reason, or a planted "sshd[...]: " cannot change the
+#     decision (suppression guard).
+#   * The disconnect test is anchored to the start of that message (^), so a
+#     disconnect keyword planted in a username cannot flip the branch.
+#   * pick_ip() takes the real "from <IP> port" field, validating each IPv4 octet
+#     (0-255), and chooses it by line type: disconnect lines put the real source
+#     FIRST (a reason can follow), username-bearing lines put it LAST (the
+#     username precedes it). A planted "from <fake> port" is therefore ignored
+#     (framing guard).
+#
+# One attempt = one matched auth-event line; successful logins are never counted.
+AWK_ENGINE=$(cat <<'AWK'
+# An octet is valid only if it is 0-255 with no leading zeros.
+function valid_octet(o) {
+    return (o ~ /^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$/)
+}
 
-    # Classify by sshd's own message only: strip the syslog prefix up to and
-    # including the first "sshd[pid]: ". Otherwise attacker-controlled text (a
-    # username, a disconnect reason) could change the classification, e.g. an
-    # "Accepted ..." placed in a username could suppress a real Failed-password
-    # attempt from being counted.
-    msg=${line#*sshd\[}; msg=${msg#*]: }
+# Return sshd's real source IP from the message. Scan every "from <quad> port"
+# left to right, keep only fully valid IPv4 ones, then return the first match for
+# disconnect lines and the last match otherwise.
+function pick_ip(msg, want_first,    rest, field, ip, a, first, last) {
+    rest = msg; first = ""; last = ""
+    while (match(rest, /from [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ port/)) {
+        field = substr(rest, RSTART, RLENGTH)
+        ip = field; sub(/^from /, "", ip); sub(/ port$/, "", ip)
+        split(ip, a, ".")
+        if (valid_octet(a[1]) && valid_octet(a[2]) && valid_octet(a[3]) && valid_octet(a[4])) {
+            if (first == "") first = ip
+            last = ip
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+    }
+    return (want_first ? first : last)
+}
+
+{
+    # Take the message after sshd's own first "sshd[pid]: " prefix.
+    if (!match($0, /sshd\[[0-9]+\]: /)) next
+    msg = substr($0, RSTART + RLENGTH)
 
     # Successful logins are never counted as attempts.
-    [[ "$msg" == "Accepted password for "* || "$msg" == "Accepted publickey for "* ]] && return 1
+    if (msg ~ /^Accepted password for / || msg ~ /^Accepted publickey for /) next
 
-    if [[ "$msg" == "Failed password "* ]]; then
-        return 0
-    fi
-    if [[ "$msg" == "Invalid user "* && "$msg" == *" from "* ]]; then
-        return 0
-    fi
-    # Pre-auth disconnects are optional because they are noisy (see README).
-    if [ "$INCLUDE_PREAUTH" -eq 1 ] && [[ "$msg" == *"[preauth]"* ]]; then
-        return 0
-    fi
-    return 1
+    # One matched auth-event line = one attempt.
+    keep = 0
+    if (msg ~ /^Failed password /)                      keep = 1
+    else if (msg ~ /^Invalid user / && msg ~ / from /)  keep = 1
+    else if (preauth && msg ~ /\[preauth\]/)            keep = 1
+    if (!keep) next
+
+    # Disconnect lines carry the real source first; username lines carry it last.
+    # Require the "from " that sshd always writes before the source IP, so a
+    # crafted reason planted after the keyword cannot flip the branch.
+    disc = (msg ~ /^Received disconnect from / || msg ~ /^Disconnected from /)
+    ip = pick_ip(msg, disc)
+    if (ip == "") next
+
+    counts[ip]++
+
+    # --follow: alert once per IP, the moment it crosses the threshold.
+    if (follow && counts[ip] > threshold && !(ip in alerted)) {
+        printf "[!] Suspected attacker: %s  (%d attempts)\n", ip, counts[ip]
+        fflush()
+        alerted[ip] = 1
+    }
 }
 
-# Extract the source IP from an SSH auth log line.
-# grep -oP pulls every "from <IP> port" field, validating each IPv4 octet (0-255).
-# A line can hold more than one: attacker-controlled text (a username, or a
-# [preauth] disconnect reason) may carry a crafted "from <IP> port". sshd's real
-# field sits at a fixed position relative to the event text, so we pick by line
-# type: disconnect lines put the real source FIRST (a reason can follow it),
-# username-bearing lines put it LAST (the username precedes it). This keeps sshd's
-# own IP and ignores a planted one, using bash parameter expansion (no extra
-# subprocess). \K drops the "from " prefix, (?= port ) requires the port field.
-# Portvakten is IPv4-only by design. This is the log-injection guard.
-extract_ip() {
-    local ips msg
-    ips=$(printf '%s\n' "$1" | grep -oP 'from \K(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(?= port )')
-    [ -z "$ips" ] && return
-    # Decide by the real message only: strip the syslog prefix up to and
-    # including the first "sshd[pid]: ". A fake "sshd[...]: " or a disconnect
-    # keyword planted later in an attacker-controlled username therefore cannot
-    # flip the branch. Disconnect lines put the real source first; username
-    # lines put it last.
-    msg=${1#*sshd\[}; msg=${msg#*]: }
-    if [[ "$msg" == "Received disconnect from "* || "$msg" == "Disconnected from "* ]]; then
-        printf '%s\n' "${ips%%$'\n'*}"   # real source is first on disconnect lines
-    else
-        printf '%s\n' "${ips##*$'\n'}"   # real source is last on username lines
-    fi
+END {
+    # One-time: report flagged IPs, most frequent first, ties broken by IP so the
+    # output is stable run to run (selection sort over the small flagged set).
+    if (!follow) {
+        n = 0
+        for (ip in counts) if (counts[ip] > threshold) fip[++n] = ip
+        for (i = 1; i <= n; i++) {
+            max = i
+            for (j = i + 1; j <= n; j++)
+                if (counts[fip[j]] > counts[fip[max]] ||
+                    (counts[fip[j]] == counts[fip[max]] && fip[j] < fip[max])) max = j
+            t = fip[i]; fip[i] = fip[max]; fip[max] = t
+        }
+        for (i = 1; i <= n; i++)
+            printf "[!] Suspected attacker: %s  (%d attempts)\n", fip[i], counts[fip[i]]
+    }
 }
+AWK
+)
 
 # --- Analysis ---
 if [ "$FOLLOW" -eq 1 ]; then
-    # Real-time mode: watch the log for new lines and alert as IPs cross the
-    # threshold. Counts are kept in memory for the lifetime of this process.
-    declare -A COUNTS
-    declare -A ALERTED
+    # Follow the log through a process substitution so we keep tail's own PID and
+    # can tear it down on exit. tail -n 0 -F follows the file by name (survives
+    # log rotation) and reads only lines appended after we start.
+    exec 3< <(tail -n 0 -F "$LOGFILE" 2>/dev/null)
+    TAIL_PID=$!
+    AWK_PID=""
 
-    # Exit cleanly on Ctrl+C (SIGINT) or when the pipeline is terminated (SIGTERM).
-    # The trap prints a final newline/message so the prompt is not left mid-line.
+    # Exit cleanly on Ctrl+C (SIGINT) or SIGTERM, leaving a tidy final line and
+    # no stray tail/awk behind.
     cleanup() {
+        kill "$TAIL_PID" ${AWK_PID:+"$AWK_PID"} 2>/dev/null
         echo ""
         echo "[*] Monitoring stopped."
         exit 0
@@ -174,47 +217,32 @@ if [ "$FOLLOW" -eq 1 ]; then
     echo "[*] Watching $LOGFILE for new SSH auth events (Ctrl+C to stop)..."
     echo ""
 
-    # tail -n 0 -F follows the file by name (handles log rotation) and only
-    # reads lines appended after we start. Process substitution keeps the while
-    # loop in the current shell so COUNTS/ALERTED persist between lines.
-    while IFS= read -r line; do
-        # Use the same event predicate as one-time mode; one matched line = one attempt.
-        is_ssh_auth_event "$line" || continue
+    # mawk block-buffers piped input, so it would not process a slow tail -F
+    # trickle in real time. "-W interactive" makes it read line by line. mawk
+    # accepts the flag silently; gawk ignores it and prints an "unrecognized
+    # option" warning, so only pass it when the probe produces no output at all.
+    AWK_IOPT=()
+    if [ -z "$(awk -W interactive 'BEGIN { exit }' </dev/null 2>&1)" ]; then
+        AWK_IOPT=(-W interactive)
+    fi
 
-        ip=$(extract_ip "$line")
-        [ -z "$ip" ] && continue
+    # awk runs in the background and keeps the per-IP counters for the life of the
+    # process, printing alerts live (fflush). The script then blocks in `wait`,
+    # which lets the trap fire the instant a signal arrives; a foreground pipeline
+    # would defer it until tail -F returned, which never happens. LC_ALL=C makes
+    # awk treat the log as bytes, so odd bytes in an attacker-controlled username
+    # cannot trigger a locale warning or change matching.
+    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 "$AWK_ENGINE" <&3 &
+    AWK_PID=$!
 
-        # Increment the running count for this IP.
-        count=$(( ${COUNTS["$ip"]:-0} + 1 ))
-        COUNTS["$ip"]="$count"
-
-        # Alert once per IP, at the moment it crosses the threshold.
-        if [ "$count" -gt "$THRESHOLD" ] && [ -z "${ALERTED["$ip"]:-}" ]; then
-            echo "[!] Suspected attacker: $ip  ($count attempts)"
-            ALERTED["$ip"]=1
-        fi
-    done < <(tail -n 0 -F "$LOGFILE" 2>/dev/null)
-
-    # If tail exits unexpectedly (e.g. file becomes unreadable), exit cleanly.
+    # If tail exits on its own (e.g. the file becomes unreadable), awk reaches EOF
+    # and wait returns; stop cleanly either way.
+    wait "$AWK_PID"
     cleanup
 else
-    # One-time mode (default): scan the whole file and report IPs that exceed
-    # the threshold, using the same predicate and IP guard as --follow mode.
-    # 1. is_ssh_auth_event           keep only counted SSH auth-event lines
-    # 2. extract_ip                  validate and take the IP after "from" (log-injection guard)
-    # 3. sort | uniq -c | sort -rn   count attempts per IP, most frequent first
-    while IFS= read -r line || [ -n "$line" ]; do
-        is_ssh_auth_event "$line" || continue
-        extract_ip "$line"
-    done < "$LOGFILE" \
-      | sort | uniq -c | sort -rn \
-      | while read -r count ip; do
-            # Flag any IP with more matched attempts than the threshold.
-            if [ "$count" -gt "$THRESHOLD" ]; then
-                echo "[!] Suspected attacker: $ip  ($count attempts)"
-            fi
-        done
-
+    # One-time mode (default): scan the whole file and report IPs over the
+    # threshold. LC_ALL=C keeps parsing byte-oriented (see the follow branch).
+    LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 "$AWK_ENGINE" "$LOGFILE"
     echo ""
     echo "[*] Analysis complete."
 fi
