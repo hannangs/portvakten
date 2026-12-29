@@ -20,7 +20,7 @@ Blue = core function, yellow = extension (automatic blocking).
 
 ## System requirements, installation and usage
 
-**Requirements:** Linux with Bash and GNU grep (for `grep -oP`). Runs as a normal user.
+**Requirements:** Linux with Bash and awk (mawk or gawk; `--follow` also uses `tail -F`). Runs as a normal user.
 
 **Installation:**
 ```bash
@@ -47,7 +47,7 @@ chmod +x portvakten.sh
 
 ### Counted SSH auth events
 
-Both one-time mode and `--follow` use the same predicate (`is_ssh_auth_event`):
+Both one-time mode and `--follow` feed every line through the same matching rules (one single-pass awk engine), so they can never drift:
 
 - **By default:** lines containing `Failed password` (password failures) and lines
   containing `Invalid user ` together with ` from ` (invalid-user attempts).
