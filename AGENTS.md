@@ -41,7 +41,19 @@ Agents MUST:
 - Run `shellcheck portvakten.sh` and test the script before opening a pull request.
 - Work on a feature branch (`feat/...`, `fix/...`, `security/...`, `docs/...`) and
   open a pull request for human review.
+- Apply the relevant skill in `.opencode/skills/` and note which skills were used in
+  the pull request.
 - State in each pull request what changed, why, how AI was used, and which tests ran.
+
+## Skills
+
+Reusable Agent Skills live in `.opencode/skills/`. Load and apply the relevant one
+for the task, and record which skills were applied in the pull request.
+
+| Skill | Use it when |
+|---|---|
+| `security-review` | Parsing log lines or other attacker-controlled text. Checks for the log-injection and detection-suppression bug class. |
+| `test-with-teeth` | Writing a regression test. Prove the test fails on the old code before trusting that it passes. |
 
 ## How to test a change
 
