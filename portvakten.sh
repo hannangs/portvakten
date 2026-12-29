@@ -107,9 +107,10 @@ echo ""
 # trick. All of the log-injection hardening lives here:
 #
 #   * Classify from sshd's own message only. match() finds the FIRST
-#     "sshd[pid]: " (leftmost), and we read the message after it, so a crafted
-#     username, disconnect reason, or a planted "sshd[...]: " cannot change the
-#     decision (suppression guard).
+#     "sshd[pid]: " or "sshd-session[pid]: " (leftmost), and we read the message
+#     after it, so a crafted username, disconnect reason, or a planted
+#     "sshd[...]: " or "sshd-session[...]: " cannot change the decision
+#     (suppression guard).
 #   * The disconnect test is anchored to the start of that message (^), so a
 #     disconnect keyword planted in a username cannot flip the branch.
 #   * pick_ip() takes the real "from <IP> port" field, validating each IPv4 octet
@@ -144,8 +145,9 @@ function pick_ip(msg, want_first,    rest, field, ip, a, first, last) {
 }
 
 {
-    # Take the message after sshd's own first "sshd[pid]: " prefix.
-    if (!match($0, /sshd\[[0-9]+\]: /)) next
+    # Take the message after sshd's own first "sshd[pid]: " prefix. Modern OpenSSH
+    # logs per-connection work under "sshd-session[pid]: ", so accept that too.
+    if (!match($0, /sshd(-session)?\[[0-9]+\]: /)) next
     msg = substr($0, RSTART + RLENGTH)
 
     # Successful logins are never counted as attempts.
