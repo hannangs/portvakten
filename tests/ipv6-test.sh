@@ -96,6 +96,64 @@ assert_has 'mixed v4 flagged' '203.0.113.60'   'mixed: IPv4 attacker flagged alo
 assert_has 'mixed v6 flagged' '2001:db8:5::5'  'mixed: IPv6 attacker flagged alongside IPv4'
 assert_has 'mixed unique 2'   'Unique source IPs:   2' 'mixed: both counted as distinct sources in stats'
 
+# --- 6. Stray leading/trailing colons and bad group counts are rejected ---
+# These are NOT IPv6 addresses. Only the one valid control should be flagged.
+L="$TMP_DIR/stray.log"
+: > "$L"
+emit "$L" 6 '2026-12-30T10:14:%%N%% h sshd-session[61%%N%%]: Invalid user u from :2001:db8::1 port 90%%N%%'
+emit "$L" 6 '2026-12-30T10:15:%%N%% h sshd-session[62%%N%%]: Invalid user u from ::1: port 91%%N%%'
+emit "$L" 6 '2026-12-30T10:16:%%N%% h sshd-session[63%%N%%]: Invalid user u from 1:2:3:4:5:6:7: port 92%%N%%'
+emit "$L" 6 '2026-12-30T10:17:%%N%% h sshd-session[64%%N%%]: Invalid user u from 1:2:3:4:5:6:7::8 port 93%%N%%'
+emit "$L" 6 '2026-12-30T10:18:%%N%% h sshd-session[65%%N%%]: Invalid user u from 1:::2 port 94%%N%%'
+emit "$L" 6 '2026-12-30T10:19:%%N%% h sshd-session[66%%N%%]: Invalid user u from 2001:db8:cafe::1 port 95%%N%%'
+./portvakten.sh -f "$L" -t 5 > "$OUT" 2>&1
+assert_has 'valid control flagged' '2001:db8:cafe::1' 'ipv6 reject: the one valid address is flagged'
+sc=$(grep -c 'Suspected attacker:' "$OUT" || true)
+if [ "$sc" -eq 1 ]; then pass 'ipv6 reject: only the valid address flagged (5 malformed rejected)'
+else fail 'ipv6 reject: only the valid address flagged (5 malformed rejected)'; fi
+
+# --- 7. A "::" compressing a single group at either end is valid ---
+L="$TMP_DIR/b2.log"
+: > "$L"
+emit "$L" 6 '2026-12-30T10:20:%%N%% h sshd-session[71%%N%%]: Invalid user u from 1:2:3:4:5:6:7:: port 96%%N%%'
+emit "$L" 6 '2026-12-30T10:21:%%N%% h sshd-session[72%%N%%]: Invalid user u from ::1:2:3:4:5:6:7 port 97%%N%%'
+./portvakten.sh -f "$L" -t 5 > "$OUT" 2>&1
+assert_has 'accept trailing :: one' '1:2:3:4:5:6:7::' 'ipv6 accept: 7 groups + "::" is a valid 8-group address'
+assert_has 'accept leading :: one'  '::1:2:3:4:5:6:7' 'ipv6 accept: "::" + 7 groups is a valid 8-group address'
+
+# --- 8. --skip-private matches the three ranges exactly (boundary neighbours) ---
+L="$TMP_DIR/bound6.log"
+: > "$L"
+# in-range: must be dropped
+emit "$L" 6 '2026-12-30T10:22:%%N%% h sshd-session[81%%N%%]: Invalid user u from fe80::1 port A0%%N%%'
+emit "$L" 6 '2026-12-30T10:23:%%N%% h sshd-session[82%%N%%]: Invalid user u from febf::1 port A1%%N%%'
+emit "$L" 6 '2026-12-30T10:24:%%N%% h sshd-session[83%%N%%]: Invalid user u from fc00::1 port A2%%N%%'
+emit "$L" 6 '2026-12-30T10:25:%%N%% h sshd-session[84%%N%%]: Invalid user u from fdff::1 port A3%%N%%'
+emit "$L" 6 '2026-12-30T10:26:%%N%% h sshd-session[85%%N%%]: Invalid user u from ::01 port A4%%N%%'
+# out-of-range: must be kept
+emit "$L" 6 '2026-12-30T10:27:%%N%% h sshd-session[86%%N%%]: Invalid user u from fe7f::1 port A5%%N%%'
+emit "$L" 6 '2026-12-30T10:28:%%N%% h sshd-session[87%%N%%]: Invalid user u from fec0::1 port A6%%N%%'
+emit "$L" 6 '2026-12-30T10:29:%%N%% h sshd-session[88%%N%%]: Invalid user u from fe8::1 port A7%%N%%'
+emit "$L" 6 '2026-12-30T10:30:%%N%% h sshd-session[89%%N%%]: Invalid user u from fbff::1 port A8%%N%%'
+emit "$L" 6 '2026-12-30T10:31:%%N%% h sshd-session[811%%N%%]: Invalid user u from ff02::1 port A9%%N%%'
+emit "$L" 6 '2026-12-30T10:32:%%N%% h sshd-session[812%%N%%]: Invalid user u from fc::1 port B0%%N%%'
+emit "$L" 6 '2026-12-30T10:33:%%N%% h sshd-session[813%%N%%]: Invalid user u from ::2 port B1%%N%%'
+emit "$L" 6 '2026-12-30T10:34:%%N%% h sshd-session[814%%N%%]: Invalid user u from 2001:db8::9 port B2%%N%%'
+./portvakten.sh -f "$L" -t 5 --skip-private > "$OUT" 2>&1
+assert_lacks 'drop fe80'   'fe80::1'   'skip-private v6: fe80::1 dropped'
+assert_lacks 'drop febf'   'febf::1'   'skip-private v6: febf::1 (top of fe80::/10) dropped'
+assert_lacks 'drop fc00'   'fc00::1'   'skip-private v6: fc00::1 dropped'
+assert_lacks 'drop fdff'   'fdff::1'   'skip-private v6: fdff::1 (top of fc00::/7) dropped'
+assert_lacks 'drop ::01'   '::01'      'skip-private v6: loopback spelling ::01 dropped'
+assert_has   'keep fe7f'   'fe7f::1'   'skip-private v6: fe7f::1 (below fe80::/10) kept'
+assert_has   'keep fec0'   'fec0::1'   'skip-private v6: fec0::1 (above fe80::/10) kept'
+assert_has   'keep fe8'    'fe8::1'    'skip-private v6: fe8::1 (0fe8::, not fe80::/10) kept'
+assert_has   'keep fbff'   'fbff::1'   'skip-private v6: fbff::1 (below fc00::/7) kept'
+assert_has   'keep ff02'   'ff02::1'   'skip-private v6: ff02::1 (multicast, not ULA) kept'
+assert_has   'keep fc short' 'fc::1'   'skip-private v6: fc::1 (00fc::, not fc00::/7) kept'
+assert_has   'keep ::2'    '::2'       'skip-private v6: ::2 (not loopback) kept'
+assert_has   'keep global' '2001:db8::9' 'skip-private v6: global address kept'
+
 echo ""
 if [ "${#FAILURES[@]}" -eq 0 ]; then
     echo "[PASS] All IPv6 tests passed."

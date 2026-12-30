@@ -30,8 +30,9 @@ Options:
   -p, --include-preauth     Also count [preauth] disconnect lines (noisy; default: off)
   -s, --stats               Print a full report (one-time mode only): the flagged
                             attackers, plus totals, attack types and top usernames
-      --skip-private        Ignore private/LAN source IPs (10.x, 172.16-31.x,
-                            192.168.x, 127.x, 169.254.x), e.g. your own admin traffic
+      --skip-private        Ignore private/LAN source IPs, e.g. your own admin
+                            traffic (IPv4 10.x, 172.16-31.x, 192.168.x, 127.x,
+                            169.254.x; IPv6 ::1, fe80::/10, fc00::/7)
   -v, --version             Show version and exit
   -h, --help                Show this help text and exit
 
@@ -154,18 +155,25 @@ function valid_ipv4(ip,    o, n) {
 # one "::" compression, and either exactly eight groups or fewer with a "::". Zone
 # ids (fe80::1%eth0) and IPv4-mapped forms (::ffff:1.2.3.4) are out of scope and
 # are rejected, since internet attackers use plain global addresses.
-function valid_ipv6(ip,    tmp, dc, g, n, i) {
+function valid_ipv6(ip,    tmp, dc, g, n, i, ng) {
     if (ip !~ /^[0-9A-Fa-f:]+$/) return 0
     if (ip !~ /:/)              return 0
     if (ip ~ /:::/)             return 0
+    # A single leading or trailing colon (not part of "::") is malformed.
+    if (substr(ip, 1, 1) == ":" && substr(ip, 1, 2) != "::") return 0
+    if (substr(ip, length(ip), 1) == ":" && substr(ip, length(ip) - 1, 1) != ":") return 0
     tmp = ip; dc = gsub(/::/, "@", tmp)
     if (dc > 1)                 return 0
-    n = split(ip, g, ":")
-    if (dc == 0 && n != 8)      return 0
-    if (n > 8)                  return 0
-    for (i = 1; i <= n; i++)
-        if (g[i] != "" && g[i] !~ /^[0-9A-Fa-f]{1,4}$/) return 0
-    return 1
+    # Count only the non-empty hex groups; empties come from "::" and boundaries.
+    n = split(ip, g, ":"); ng = 0
+    for (i = 1; i <= n; i++) {
+        if (g[i] == "") continue
+        if (g[i] !~ /^[0-9A-Fa-f]{1,4}$/) return 0
+        ng++
+    }
+    # Uncompressed needs exactly 8 groups; "::" stands in for one or more.
+    if (dc == 0) return (ng == 8)
+    return (ng <= 7)
 }
 
 # Validate an extracted source address as IPv4 or IPv6.
@@ -188,12 +196,18 @@ function is_private(ip,    a) {
 }
 
 # IPv6 loopback (::1), link-local (fe80::/10) and unique-local (fc00::/7).
-function is_private_v6(ip,    lo) {
+function is_private_v6(ip,    lo, first, g, n, i) {
     lo = tolower(ip)
-    if (lo == "::1")      return 1
-    if (lo ~ /^fe[89ab]/) return 1
-    if (lo ~ /^f[cd]/)    return 1
-    return 0
+    first = substr(lo, 1, index(lo, ":") - 1)
+    # link-local fe80::/10: first group is a full 4-hex fe80..febf.
+    if (first ~ /^fe[89ab][0-9a-f]$/)     return 1
+    # unique-local fc00::/7: first group is a full 4-hex fc00..fdff.
+    if (first ~ /^f[cd][0-9a-f][0-9a-f]$/) return 1
+    # loopback ::1 in any spelling: ends in all-zero groups then a 1.
+    if (lo !~ /(^|:)0*1$/) return 0
+    n = split(lo, g, ":")
+    for (i = 1; i < n; i++) if (g[i] != "" && g[i] !~ /^0+$/) return 0
+    return 1
 }
 
 # Return sshd's real source IP from the message. Scan every "from <addr> port"
