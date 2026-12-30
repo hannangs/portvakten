@@ -43,5 +43,8 @@ jobs:
       - name: Event-matching and injection tests
         run: bash tests/event-matching-test.sh
 
+      - name: Stats and skip-private tests
+        run: bash tests/stats-test.sh
+
       - name: Stress test (exact counts and injection)
         run: bash tests/stress-test.sh --sizes "3000 6000"

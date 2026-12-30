@@ -88,11 +88,31 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 | `-t` | `--threshold` | Matched auth-event lines before an alert | `5` |
 | `-w` | `--follow` | Watch the log in real time with tail -F; Ctrl+C to stop | off |
 | `-p` | `--include-preauth` | Also count `[preauth]` disconnect lines (noisy) | off |
+| `-s` | `--stats` | Print a statistics summary instead of the alert list (one-time mode) | off |
+| | `--skip-private` | Ignore private/LAN source IPs (10.x, 172.16-31.x, 192.168.x, 127.x, 169.254.x) | off |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
 Invalid input (missing file, non-numeric threshold, unknown flag) prints a clear
 error message to stderr and exits with code 1 - no uncontrolled crashes.
+
+## Statistics
+
+`--stats` turns a whole log into a full report: the flagged attackers, plus total
+attempts, unique source IPs, how many crossed the threshold, a breakdown by attack
+type (failed-password vs invalid-user vs pre-auth), and the most-guessed usernames.
+Usernames are counted once per guess (from the invalid-user line, or a failed-password
+line for a real account), so nonexistent and existing accounts are weighted the same.
+It is a one-time report, so it cannot be combined with `--follow`.
+
+`--skip-private` drops source IPs in the private, loopback and link-local ranges.
+On an internet-facing honeypot a real attacker is never on one of those, so this
+removes your own LAN and admin traffic from both detection and the stats, leaving
+only the outside world.
+
+```bash
+./portvakten.sh -f /var/log/auth.log -t 5 -p --stats --skip-private
+```
 
 ## Example run
 
