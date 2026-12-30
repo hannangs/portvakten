@@ -28,8 +28,8 @@ Options:
   -t, --threshold <count>   Matched auth-event lines before an alert (default: 5)
   -w, --follow              Watch the log in real time (tail -F); exit with Ctrl+C
   -p, --include-preauth     Also count [preauth] disconnect lines (noisy; default: off)
-  -s, --stats               Print a statistics summary instead of the alert list
-                            (one-time mode only): totals, attack types, top usernames
+  -s, --stats               Print a full report (one-time mode only): the flagged
+                            attackers, plus totals, attack types and top usernames
       --skip-private        Ignore private/LAN source IPs (10.x, 172.16-31.x,
                             192.168.x, 127.x, 169.254.x), e.g. your own admin traffic
   -v, --version             Show version and exit
@@ -183,7 +183,7 @@ function pick_ip(msg, want_first,    rest, field, ip, a, first, last) {
 #     "Invalid user" line already counted that name.
 # This also means username counting works where password auth is off (a hardened
 # honeypot logs only the Invalid-user line, with no Failed-password line at all).
-function extract_user(msg,    s, a) {
+function extract_user(msg,    s, a, u) {
     if (msg ~ /^Failed password for invalid user /) {
         return ""
     } else if (msg ~ /^Failed password for /) {
@@ -195,7 +195,11 @@ function extract_user(msg,    s, a) {
     }
     if (match(s, / from /)) s = substr(s, 1, RSTART - 1)
     split(s, a, " ")
-    return a[1]
+    u = a[1]
+    # The username is attacker-controlled and ends up printed to the terminal, so
+    # neutralise any control bytes (they could carry escape sequences) for display.
+    gsub(/[[:cntrl:]]/, "?", u)
+    return u
 }
 
 {

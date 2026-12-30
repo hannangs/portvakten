@@ -98,7 +98,7 @@ error message to stderr and exits with code 1 - no uncontrolled crashes.
 
 ## Statistics
 
-`--stats` turns a whole log into a summary instead of the plain alert list: total
+`--stats` turns a whole log into a full report: the flagged attackers, plus total
 attempts, unique source IPs, how many crossed the threshold, a breakdown by attack
 type (failed-password vs invalid-user vs pre-auth), and the most-guessed usernames.
 It is a one-time report, so it cannot be combined with `--follow`.

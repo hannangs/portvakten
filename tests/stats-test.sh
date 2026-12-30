@@ -64,7 +64,7 @@ assert_has   'flagged attacker listed'     'Suspected attacker.* 203.0.113.100|2
 ./portvakten.sh -f "$LOG" -t 5 --stats --skip-private > "$OUT" 2>&1
 assert_lacks 'private IP removed'          '192\.168\.1\.50'           'skip-private: 192.168.1.50 is gone'
 assert_lacks 'private-only user removed'   ' admin'                    'skip-private: admin (only from the private host) is gone'
-assert_has   'public attacker kept'        '203\.168|203\.0\.113\.100' 'skip-private: public attacker 203.0.113.100 kept'
+assert_has   'public attacker kept'        '203\.0\.113\.100'          'skip-private: public attacker 203.0.113.100 kept'
 assert_has   'totals adjusted'             'Total attempts: +14'       'skip-private: total drops to 14'
 assert_has   'unique adjusted'             'Unique source IPs: +2'     'skip-private: unique drops to 2'
 
@@ -86,6 +86,46 @@ emit "$DEDUP" 6 '2026-12-30T11:02:%%N%% h sshd-session[71%%N%%]: Failed password
 assert_has   'invalid-user guess once'   '(^| )6  bob$'   'dedup: invalid-user guess bob counts once (6), not per line'
 assert_lacks 'invalid-user not doubled'  '12  bob'        'dedup: bob is never counted as 12'
 assert_has   'valid-user guess counted'  '(^| )6  root$'  'dedup: valid-user Failed password root counts (6)'
+
+# --- 3c. --skip-private covers every documented range, and only those ---
+RANGES="$TMP_DIR/ranges.log"
+: > "$RANGES"
+emit "$RANGES" 6 '2026-12-30T12:00:%%N%% h sshd-session[81%%N%%]: Invalid user a from 10.1.2.3 port 60%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:01:%%N%% h sshd-session[82%%N%%]: Invalid user b from 127.0.0.5 port 61%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:02:%%N%% h sshd-session[83%%N%%]: Invalid user c from 169.254.9.9 port 62%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:03:%%N%% h sshd-session[84%%N%%]: Invalid user d from 172.20.1.1 port 63%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:04:%%N%% h sshd-session[85%%N%%]: Invalid user e from 192.168.5.5 port 64%%N%%'
+# boundary neighbours that are NOT private and must be kept
+emit "$RANGES" 6 '2026-12-30T12:05:%%N%% h sshd-session[86%%N%%]: Invalid user f from 172.15.0.1 port 65%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:06:%%N%% h sshd-session[87%%N%%]: Invalid user g from 172.32.0.1 port 66%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:07:%%N%% h sshd-session[88%%N%%]: Invalid user h from 192.169.0.1 port 67%%N%%'
+./portvakten.sh -f "$RANGES" -t 5 --skip-private > "$OUT" 2>&1
+assert_lacks 'drop 10/8'      '10\.1\.2\.3'     'skip-private: 10.0.0.0/8 dropped'
+assert_lacks 'drop 127/8'     '127\.0\.0\.5'    'skip-private: 127.0.0.0/8 dropped'
+assert_lacks 'drop 169.254'   '169\.254\.9\.9'  'skip-private: 169.254.0.0/16 dropped'
+assert_lacks 'drop 172.16-31' '172\.20\.1\.1'   'skip-private: 172.16.0.0/12 dropped'
+assert_lacks 'drop 192.168'   '192\.168\.5\.5'  'skip-private: 192.168.0.0/16 dropped'
+assert_has   'keep 172.15'    '172\.15\.0\.1'   'skip-private: 172.15.x kept (below the private block)'
+assert_has   'keep 172.32'    '172\.32\.0\.1'   'skip-private: 172.32.x kept (above the private block)'
+assert_has   'keep 192.169'   '192\.169\.0\.1'  'skip-private: 192.169.x kept (not 192.168)'
+
+# --- 3d. Attack-type breakdown counts pre-auth probes under -p ---
+PRE="$TMP_DIR/preauth.log"
+: > "$PRE"
+emit "$PRE" 4 '2026-12-30T12:10:%%N%% h sshd-session[90%%N%%]: Received disconnect from 203.0.113.130 port 61%%N%%:11: msg [preauth]'
+emit "$PRE" 3 '2026-12-30T12:11:%%N%% h sshd-session[91%%N%%]: Invalid user admin from 203.0.113.131 port 62%%N%%'
+./portvakten.sh -f "$PRE" -t 1 -p --stats > "$OUT" 2>&1
+assert_has 'preauth type counted' 'Pre-auth probes: +4' 'stats: pre-auth type counts 4 under -p'
+assert_has 'invalid type counted' 'Invalid user: +3'    'stats: invalid-user type counts 3'
+
+# --- 3e. Control bytes in an attacker username are neutralised for display ---
+CTRL="$TMP_DIR/ctrl.log"
+: > "$CTRL"
+for i in 1 2 3 4 5 6; do
+    printf '2026-12-30T13:00:0%d h sshd-session[920%d]: Invalid user ad\x1bmin from 203.0.113.140 port 700%d\n' "$i" "$i" "$i" >> "$CTRL"
+done
+./portvakten.sh -f "$CTRL" -t 1 --stats > "$OUT" 2>&1
+assert_has 'control byte neutralised' 'ad\?min' 'stats: ESC in username is replaced with ? for display'
 
 # --- 4. --stats cannot combine with --follow ---
 status=0
