@@ -73,6 +73,20 @@ assert_has   'unique adjusted'             'Unique source IPs: +2'     'skip-pri
 assert_lacks 'private not flagged'         '192\.168\.1\.50'           'skip-private: private IP not flagged in default mode'
 assert_has   'public still flagged'        '203\.0\.113\.100'          'skip-private: public IP still flagged in default mode'
 
+# --- 3b. Usernames are counted once per guess, not once per log line ---
+# A single invalid-user guess appears as BOTH "Invalid user X" and "Failed password
+# for invalid user X", so it must count once, not twice. A valid-user guess appears
+# only as "Failed password for Y" and must also count once.
+DEDUP="$TMP_DIR/dedup.log"
+: > "$DEDUP"
+emit "$DEDUP" 6 '2026-12-30T11:00:%%N%% h sshd-session[70%%N%%]: Invalid user bob from 203.0.113.120 port 70%%N%%'
+emit "$DEDUP" 6 '2026-12-30T11:01:%%N%% h sshd-session[70%%N%%]: Failed password for invalid user bob from 203.0.113.120 port 70%%N%% ssh2'
+emit "$DEDUP" 6 '2026-12-30T11:02:%%N%% h sshd-session[71%%N%%]: Failed password for root from 203.0.113.121 port 71%%N%% ssh2'
+./portvakten.sh -f "$DEDUP" -t 1 --stats > "$OUT" 2>&1
+assert_has   'invalid-user guess once'   '(^| )6  bob$'   'dedup: invalid-user guess bob counts once (6), not per line'
+assert_lacks 'invalid-user not doubled'  '12  bob'        'dedup: bob is never counted as 12'
+assert_has   'valid-user guess counted'  '(^| )6  root$'  'dedup: valid-user Failed password root counts (6)'
+
 # --- 4. --stats cannot combine with --follow ---
 status=0
 ./portvakten.sh -f "$LOG" -t 5 --stats --follow >/dev/null 2>&1 || status=$?

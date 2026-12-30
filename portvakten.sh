@@ -173,13 +173,21 @@ function pick_ip(msg, want_first,    rest, field, ip, a, first, last) {
     return (want_first ? first : last)
 }
 
-# Best-effort attempted username, taken only from the two line types that state it
-# plainly: "Invalid user <u> from ..." and "Failed password for [invalid user] <u>
-# from ...". Pre-auth disconnect lines are skipped here, because sshd logs the same
-# username on a paired Invalid-user line, so counting both would double it.
+# Best-effort attempted username, counted once per guess. sshd can log one
+# invalid-user guess across several lines (Invalid user, Failed password for
+# invalid user, and a pre-auth disconnect), so to avoid weighting those guesses
+# more heavily than valid-user ones we take the username from exactly one line:
+#   * "Invalid user <u> from ..."         -> the invalid-user guess, counted here.
+#   * "Failed password for <u> from ..."  -> only when <u> is a real account; the
+#     "Failed password for invalid user ..." variant is skipped, because its paired
+#     "Invalid user" line already counted that name.
+# This also means username counting works where password auth is off (a hardened
+# honeypot logs only the Invalid-user line, with no Failed-password line at all).
 function extract_user(msg,    s, a) {
-    if (msg ~ /^Failed password for /) {
-        s = msg; sub(/^Failed password for /, "", s); sub(/^invalid user /, "", s)
+    if (msg ~ /^Failed password for invalid user /) {
+        return ""
+    } else if (msg ~ /^Failed password for /) {
+        s = msg; sub(/^Failed password for /, "", s)
     } else if (msg ~ /^Invalid user /) {
         s = msg; sub(/^Invalid user /, "", s)
     } else {
