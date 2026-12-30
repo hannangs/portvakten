@@ -86,6 +86,7 @@ emit "$DEDUP" 6 '2026-12-30T11:02:%%N%% h sshd-session[71%%N%%]: Failed password
 assert_has   'invalid-user guess once'   '(^| )6  bob$'   'dedup: invalid-user guess bob counts once (6), not per line'
 assert_lacks 'invalid-user not doubled'  '12  bob'        'dedup: bob is never counted as 12'
 assert_has   'valid-user guess counted'  '(^| )6  root$'  'dedup: valid-user Failed password root counts (6)'
+assert_lacks 'keyword not a username'    '^ +[0-9]+ +invalid$' 'dedup: the word "invalid" is never shown as a username'
 
 # --- 3c. --skip-private covers every documented range, and only those ---
 RANGES="$TMP_DIR/ranges.log"
@@ -95,19 +96,28 @@ emit "$RANGES" 6 '2026-12-30T12:01:%%N%% h sshd-session[82%%N%%]: Invalid user b
 emit "$RANGES" 6 '2026-12-30T12:02:%%N%% h sshd-session[83%%N%%]: Invalid user c from 169.254.9.9 port 62%%N%%'
 emit "$RANGES" 6 '2026-12-30T12:03:%%N%% h sshd-session[84%%N%%]: Invalid user d from 172.20.1.1 port 63%%N%%'
 emit "$RANGES" 6 '2026-12-30T12:04:%%N%% h sshd-session[85%%N%%]: Invalid user e from 192.168.5.5 port 64%%N%%'
+# exact low-subnet and the 172 block boundaries, which must all be dropped
+emit "$RANGES" 6 '2026-12-30T12:08:%%N%% h sshd-session[89%%N%%]: Invalid user i from 10.0.0.9 port 68%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:09:%%N%% h sshd-session[840%%N%%]: Invalid user j from 172.16.0.1 port 69%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:14:%%N%% h sshd-session[850%%N%%]: Invalid user k from 172.31.255.254 port 70%%N%%'
 # boundary neighbours that are NOT private and must be kept
 emit "$RANGES" 6 '2026-12-30T12:05:%%N%% h sshd-session[86%%N%%]: Invalid user f from 172.15.0.1 port 65%%N%%'
 emit "$RANGES" 6 '2026-12-30T12:06:%%N%% h sshd-session[87%%N%%]: Invalid user g from 172.32.0.1 port 66%%N%%'
 emit "$RANGES" 6 '2026-12-30T12:07:%%N%% h sshd-session[88%%N%%]: Invalid user h from 192.169.0.1 port 67%%N%%'
+emit "$RANGES" 6 '2026-12-30T12:15:%%N%% h sshd-session[860%%N%%]: Invalid user m from 11.0.0.1 port 71%%N%%'
 ./portvakten.sh -f "$RANGES" -t 5 --skip-private > "$OUT" 2>&1
-assert_lacks 'drop 10/8'      '10\.1\.2\.3'     'skip-private: 10.0.0.0/8 dropped'
-assert_lacks 'drop 127/8'     '127\.0\.0\.5'    'skip-private: 127.0.0.0/8 dropped'
-assert_lacks 'drop 169.254'   '169\.254\.9\.9'  'skip-private: 169.254.0.0/16 dropped'
-assert_lacks 'drop 172.16-31' '172\.20\.1\.1'   'skip-private: 172.16.0.0/12 dropped'
-assert_lacks 'drop 192.168'   '192\.168\.5\.5'  'skip-private: 192.168.0.0/16 dropped'
-assert_has   'keep 172.15'    '172\.15\.0\.1'   'skip-private: 172.15.x kept (below the private block)'
-assert_has   'keep 172.32'    '172\.32\.0\.1'   'skip-private: 172.32.x kept (above the private block)'
-assert_has   'keep 192.169'   '192\.169\.0\.1'  'skip-private: 192.169.x kept (not 192.168)'
+assert_lacks 'drop 10/8'      '10\.1\.2\.3'       'skip-private: 10.0.0.0/8 dropped'
+assert_lacks 'drop 10.0 sub'  '10\.0\.0\.9'       'skip-private: 10.0.x dropped (not just 10.1+)'
+assert_lacks 'drop 127/8'     '127\.0\.0\.5'      'skip-private: 127.0.0.0/8 dropped'
+assert_lacks 'drop 169.254'   '169\.254\.9\.9'    'skip-private: 169.254.0.0/16 dropped'
+assert_lacks 'drop 172.16-31' '172\.20\.1\.1'     'skip-private: 172.16.0.0/12 dropped'
+assert_lacks 'drop 172.16 lo' '172\.16\.0\.1'     'skip-private: 172.16.x dropped (lower bound)'
+assert_lacks 'drop 172.31 hi' '172\.31\.255\.254' 'skip-private: 172.31.x dropped (upper bound)'
+assert_lacks 'drop 192.168'   '192\.168\.5\.5'    'skip-private: 192.168.0.0/16 dropped'
+assert_has   'keep 11/8'      '11\.0\.0\.1'       'skip-private: 11.x kept (above 10/8)'
+assert_has   'keep 172.15'    '172\.15\.0\.1'     'skip-private: 172.15.x kept (below the private block)'
+assert_has   'keep 172.32'    '172\.32\.0\.1'     'skip-private: 172.32.x kept (above the private block)'
+assert_has   'keep 192.169'   '192\.169\.0\.1'    'skip-private: 192.169.x kept (not 192.168)'
 
 # --- 3d. Attack-type breakdown counts pre-auth probes under -p ---
 PRE="$TMP_DIR/preauth.log"

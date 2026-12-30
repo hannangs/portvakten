@@ -101,6 +101,8 @@ error message to stderr and exits with code 1 - no uncontrolled crashes.
 `--stats` turns a whole log into a full report: the flagged attackers, plus total
 attempts, unique source IPs, how many crossed the threshold, a breakdown by attack
 type (failed-password vs invalid-user vs pre-auth), and the most-guessed usernames.
+Usernames are counted once per guess (from the invalid-user line, or a failed-password
+line for a real account), so nonexistent and existing accounts are weighted the same.
 It is a one-time report, so it cannot be combined with `--follow`.
 
 `--skip-private` drops source IPs in the private, loopback and link-local ranges.
