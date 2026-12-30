@@ -58,7 +58,8 @@ breakdown with the honeypot, when there is real data to point it at.
 ## Phase 4: Enrichment and reach
 
 - **AbuseIPDB reputation** (#4): enrich flagged IPs with an external reputation lookup.
-- **IPv6 support** alongside the current IPv4-only parsing.
+- ~~**IPv6 support**~~ (done): both IPv4 and IPv6 sources are detected, filtered by
+  `--skip-private` (link-local, unique-local, loopback), and counted in the stats.
 
 ## Phase 5: Productionizing
 

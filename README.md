@@ -57,8 +57,8 @@ Both one-time mode and `--follow` feed every line through the same matching rule
   `Disconnected from <ip> port ... [preauth]`.
 - **Never counted:** successful logins (`Accepted password`, `Accepted publickey`).
 
-**One attempt = one matched auth-event line** that yields an IPv4 source from the
-real `from <ip> port` field (the unchanged log-injection guard). Only lines with
+**One attempt = one matched auth-event line** that yields an IPv4 or IPv6 source
+from the real `from <ip> port` field (the unchanged log-injection guard). Only lines with
 that `from <ip> port` structure are counted; lines without it are skipped, even
 if they match an auth event above. Per-connection/PID de-duplication is out of
 scope: a single connection can produce several counted lines.
@@ -89,7 +89,7 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 | `-w` | `--follow` | Watch the log in real time with tail -F; Ctrl+C to stop | off |
 | `-p` | `--include-preauth` | Also count `[preauth]` disconnect lines (noisy) | off |
 | `-s` | `--stats` | Print a statistics summary instead of the alert list (one-time mode) | off |
-| | `--skip-private` | Ignore private/LAN source IPs (10.x, 172.16-31.x, 192.168.x, 127.x, 169.254.x) | off |
+| | `--skip-private` | Ignore private/LAN source IPs (IPv4 10.x, 172.16-31.x, 192.168.x, 127.x, 169.254.x; IPv6 `::1`, `fe80::/10`, `fc00::/7`) | off |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
