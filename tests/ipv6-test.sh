@@ -105,21 +105,24 @@ emit "$L" 6 '2026-12-30T10:15:%%N%% h sshd-session[62%%N%%]: Invalid user u from
 emit "$L" 6 '2026-12-30T10:16:%%N%% h sshd-session[63%%N%%]: Invalid user u from 1:2:3:4:5:6:7: port 92%%N%%'
 emit "$L" 6 '2026-12-30T10:17:%%N%% h sshd-session[64%%N%%]: Invalid user u from 1:2:3:4:5:6:7::8 port 93%%N%%'
 emit "$L" 6 '2026-12-30T10:18:%%N%% h sshd-session[65%%N%%]: Invalid user u from 1:::2 port 94%%N%%'
+emit "$L" 6 '2026-12-30T10:40:%%N%% h sshd-session[67%%N%%]: Invalid user u from 1:2:3:4:5:6:7 port 98%%N%%'
 emit "$L" 6 '2026-12-30T10:19:%%N%% h sshd-session[66%%N%%]: Invalid user u from 2001:db8:cafe::1 port 95%%N%%'
 ./portvakten.sh -f "$L" -t 5 > "$OUT" 2>&1
 assert_has 'valid control flagged' '2001:db8:cafe::1' 'ipv6 reject: the one valid address is flagged'
 sc=$(grep -c 'Suspected attacker:' "$OUT" || true)
-if [ "$sc" -eq 1 ]; then pass 'ipv6 reject: only the valid address flagged (5 malformed rejected)'
-else fail 'ipv6 reject: only the valid address flagged (5 malformed rejected)'; fi
+if [ "$sc" -eq 1 ]; then pass 'ipv6 reject: only the valid address flagged (6 malformed rejected, incl. 7-group uncompressed)'
+else fail 'ipv6 reject: only the valid address flagged (6 malformed rejected, incl. 7-group uncompressed)'; fi
 
 # --- 7. A "::" compressing a single group at either end is valid ---
 L="$TMP_DIR/b2.log"
 : > "$L"
 emit "$L" 6 '2026-12-30T10:20:%%N%% h sshd-session[71%%N%%]: Invalid user u from 1:2:3:4:5:6:7:: port 96%%N%%'
 emit "$L" 6 '2026-12-30T10:21:%%N%% h sshd-session[72%%N%%]: Invalid user u from ::1:2:3:4:5:6:7 port 97%%N%%'
+emit "$L" 6 '2026-12-30T10:41:%%N%% h sshd-session[73%%N%%]: Invalid user u from 2001:db8:85a3:8d3:1319:8a2e:370:7334 port 99%%N%%'
 ./portvakten.sh -f "$L" -t 5 > "$OUT" 2>&1
 assert_has 'accept trailing :: one' '1:2:3:4:5:6:7::' 'ipv6 accept: 7 groups + "::" is a valid 8-group address'
 assert_has 'accept leading :: one'  '::1:2:3:4:5:6:7' 'ipv6 accept: "::" + 7 groups is a valid 8-group address'
+assert_has 'accept full 8 groups'   '2001:db8:85a3:8d3:1319:8a2e:370:7334' 'ipv6 accept: an uncompressed 8-group address is valid'
 
 # --- 8. --skip-private matches the three ranges exactly (boundary neighbours) ---
 L="$TMP_DIR/bound6.log"
@@ -138,6 +141,7 @@ emit "$L" 6 '2026-12-30T10:30:%%N%% h sshd-session[89%%N%%]: Invalid user u from
 emit "$L" 6 '2026-12-30T10:31:%%N%% h sshd-session[811%%N%%]: Invalid user u from ff02::1 port A9%%N%%'
 emit "$L" 6 '2026-12-30T10:32:%%N%% h sshd-session[812%%N%%]: Invalid user u from fc::1 port B0%%N%%'
 emit "$L" 6 '2026-12-30T10:33:%%N%% h sshd-session[813%%N%%]: Invalid user u from ::2 port B1%%N%%'
+emit "$L" 6 '2026-12-30T10:35:%%N%% h sshd-session[815%%N%%]: Invalid user u from ::10 port B3%%N%%'
 emit "$L" 6 '2026-12-30T10:34:%%N%% h sshd-session[814%%N%%]: Invalid user u from 2001:db8::9 port B2%%N%%'
 ./portvakten.sh -f "$L" -t 5 --skip-private > "$OUT" 2>&1
 assert_lacks 'drop fe80'   'fe80::1'   'skip-private v6: fe80::1 dropped'
@@ -152,6 +156,7 @@ assert_has   'keep fbff'   'fbff::1'   'skip-private v6: fbff::1 (below fc00::/7
 assert_has   'keep ff02'   'ff02::1'   'skip-private v6: ff02::1 (multicast, not ULA) kept'
 assert_has   'keep fc short' 'fc::1'   'skip-private v6: fc::1 (00fc::, not fc00::/7) kept'
 assert_has   'keep ::2'    '::2'       'skip-private v6: ::2 (not loopback) kept'
+assert_has   'keep ::10'   '::10'      'skip-private v6: ::10 (not loopback ::1) kept'
 assert_has   'keep global' '2001:db8::9' 'skip-private v6: global address kept'
 
 echo ""
