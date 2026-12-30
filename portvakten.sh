@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.5.0"
+VERSION="1.6.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -142,10 +142,42 @@ function valid_octet(o) {
     return (o ~ /^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$/)
 }
 
-# True for RFC1918 private, loopback and link-local addresses. With --skip-private
-# these sources are dropped, since a real external attacker is never on one; they
-# are only ever our own LAN or admin traffic.
+# A dotted quad with exactly four valid octets.
+function valid_ipv4(ip,    o, n) {
+    n = split(ip, o, ".")
+    if (n != 4) return 0
+    return (valid_octet(o[1]) && valid_octet(o[2]) && valid_octet(o[3]) && valid_octet(o[4]))
+}
+
+# Best-effort IPv6 validation: enough to identify a v6 source and reject garbage,
+# not a full RFC 4291 parser. Hex groups (1-4 digits) separated by colons, at most
+# one "::" compression, and either exactly eight groups or fewer with a "::". Zone
+# ids (fe80::1%eth0) and IPv4-mapped forms (::ffff:1.2.3.4) are out of scope and
+# are rejected, since internet attackers use plain global addresses.
+function valid_ipv6(ip,    tmp, dc, g, n, i) {
+    if (ip !~ /^[0-9A-Fa-f:]+$/) return 0
+    if (ip !~ /:/)              return 0
+    if (ip ~ /:::/)             return 0
+    tmp = ip; dc = gsub(/::/, "@", tmp)
+    if (dc > 1)                 return 0
+    n = split(ip, g, ":")
+    if (dc == 0 && n != 8)      return 0
+    if (n > 8)                  return 0
+    for (i = 1; i <= n; i++)
+        if (g[i] != "" && g[i] !~ /^[0-9A-Fa-f]{1,4}$/) return 0
+    return 1
+}
+
+# Validate an extracted source address as IPv4 or IPv6.
+function valid_ip(a) {
+    return (index(a, ":") > 0) ? valid_ipv6(a) : valid_ipv4(a)
+}
+
+# True for private, loopback and link-local addresses (IPv4 and IPv6). With
+# --skip-private these sources are dropped, since a real external attacker is never
+# on one; they are only ever our own LAN or admin traffic.
 function is_private(ip,    a) {
+    if (index(ip, ":") > 0) return is_private_v6(ip)
     split(ip, a, ".")
     if (a[1] == 10) return 1
     if (a[1] == 127) return 1
@@ -155,18 +187,29 @@ function is_private(ip,    a) {
     return 0
 }
 
-# Return sshd's real source IP from the message. Scan every "from <quad> port"
-# left to right, keep only fully valid IPv4 ones, then return the first match for
-# disconnect lines and the last match otherwise.
-function pick_ip(msg, want_first,    rest, field, ip, a, first, last) {
+# IPv6 loopback (::1), link-local (fe80::/10) and unique-local (fc00::/7).
+function is_private_v6(ip,    lo) {
+    lo = tolower(ip)
+    if (lo == "::1")      return 1
+    if (lo ~ /^fe[89ab]/) return 1
+    if (lo ~ /^f[cd]/)    return 1
+    return 0
+}
+
+# Return sshd's real source IP from the message. Scan every "from <addr> port"
+# left to right (addr is IPv4 or IPv6), keep only valid ones, then return the first
+# match for disconnect lines and the last match otherwise. The candidate character
+# set is hex digits, dots and colons, so a validated address is the only thing that
+# can count; the first/last-by-line-type choice is the same log-injection guard as
+# before.
+function pick_ip(msg, want_first,    rest, field, addr, first, last) {
     rest = msg; first = ""; last = ""
-    while (match(rest, /from [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ port/)) {
+    while (match(rest, /from [0-9A-Fa-f:.]+ port/)) {
         field = substr(rest, RSTART, RLENGTH)
-        ip = field; sub(/^from /, "", ip); sub(/ port$/, "", ip)
-        split(ip, a, ".")
-        if (valid_octet(a[1]) && valid_octet(a[2]) && valid_octet(a[3]) && valid_octet(a[4])) {
-            if (first == "") first = ip
-            last = ip
+        addr = field; sub(/^from /, "", addr); sub(/ port$/, "", addr)
+        if (valid_ip(addr)) {
+            if (first == "") first = addr
+            last = addr
         }
         rest = substr(rest, RSTART + RLENGTH)
     }

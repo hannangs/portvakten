@@ -57,8 +57,8 @@ Both one-time mode and `--follow` feed every line through the same matching rule
   `Disconnected from <ip> port ... [preauth]`.
 - **Never counted:** successful logins (`Accepted password`, `Accepted publickey`).
 
-**One attempt = one matched auth-event line** that yields an IPv4 source from the
-real `from <ip> port` field (the unchanged log-injection guard). Only lines with
+**One attempt = one matched auth-event line** that yields an IPv4 or IPv6 source
+from the real `from <ip> port` field (the unchanged log-injection guard). Only lines with
 that `from <ip> port` structure are counted; lines without it are skipped, even
 if they match an auth event above. Per-connection/PID de-duplication is out of
 scope: a single connection can produce several counted lines.
