@@ -64,7 +64,10 @@ tsv_header="$(printf 'ip\tattempts\tfailed\tinvalid\tpreauth\tflagged')"
 tsv_row="$(printf '203.0.113.9\t6\t2\t3\t1\ttrue')"
 assert_has 'tsv header' "$tsv_header" 'tsv: tab-separated header present'
 assert_has 'tsv row'    "$tsv_row"    'tsv: tab-separated data row correct'
-assert_lacks 'tsv nocomma' '203.0.113.9,6'                             'tsv: fields are not comma-separated'
+assert_lacks 'tsv nocomma'  '203.0.113.9,6'                            'tsv: fields are not comma-separated'
+assert_lacks 'tsv nobanner' '======'                                  'tsv: banner is suppressed'
+assert_lacks 'tsv noclose'  'Analysis complete'                       'tsv: no human closing line'
+if [ "$(wc -l < "$OUT")" -eq 4 ]; then pass 'tsv: exactly one header + three data rows'; else fail 'tsv: exactly one header + three data rows'; fi
 
 # --- 3. JSON: validity, summary, attack types, a source record ---
 ./portvakten.sh -f "$L" -t 5 -p --format json > "$OUT" 2>&1
@@ -75,14 +78,18 @@ assert_has 'json rec unfl' '{"ip": "198.51.100.7", "attempts": 2, "failed": 0, "
 assert_has 'json logfile'  "\"logfile\": \"$L\""                       'json: logfile path included'
 assert_lacks 'json nobanner' '======'                                  'json: banner is suppressed'
 if command -v python3 >/dev/null 2>&1; then
-    if ./portvakten.sh -f "$L" -t 5 -p --format json | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+    if ./portvakten.sh -f "$L" -t 5 -p --format json | python3 -c 'import json,sys; json.load(sys.stdin)' 2>"$TMP_DIR/pyerr"; then
         pass 'json: output parses as well-formed JSON'
     else
-        fail 'json: output parses as well-formed JSON'
+        fail "json: output parses as well-formed JSON ($(head -1 "$TMP_DIR/pyerr" 2>/dev/null))"
     fi
 else
     echo "[SKIP] json well-formedness (python3 not available)"
 fi
+# flagged uses attempts > threshold (strictly), so an IP whose attempts == threshold is
+# NOT flagged. At -t 2, 198.51.100.7 has exactly 2 attempts (catches a >= regression).
+./portvakten.sh -f "$L" -t 2 -p --format json > "$OUT" 2>&1
+assert_has 'json boundary' '{"ip": "198.51.100.7", "attempts": 2, "failed": 0, "invalid": 2, "preauth": 0, "flagged": false}' 'json: attempts == threshold is flagged=false (strict >)'
 
 # --- 4. Export honours --skip-prefix (filtered IP absent from the records) ---
 ./portvakten.sh -f "$L" -t 5 -p --format csv --skip-prefix 203.0.113.0/24 > "$OUT" 2>&1
@@ -90,30 +97,86 @@ assert_lacks 'skip csv drop' '203.0.113.9'   'export+skip-prefix: filtered IP ab
 assert_has   'skip csv keep' '198.51.100.7'  'export+skip-prefix: other IPs still present'
 ./portvakten.sh -f "$L" -t 5 -p --format json --skip-prefix 2001:db8:aa::/64 > "$OUT" 2>&1
 assert_lacks 'skip json drop' '"ip": "2001:db8:aa::7"' 'export+skip-prefix: filtered IPv6 absent from json'
+# --skip-private also shapes the export (uses its own small log with a LAN source).
+LP="$TMP_DIR/priv.log"; : > "$LP"
+printf '%s\n' \
+'2026-12-30T11:00:01+01:00 h sshd-session[1]: Invalid user a from 192.168.1.153 port 301' \
+'2026-12-30T11:00:02+01:00 h sshd-session[2]: Invalid user a from 192.168.1.153 port 302' \
+'2026-12-30T11:00:03+01:00 h sshd-session[3]: Invalid user b from 198.51.100.9 port 303' \
+>> "$LP"
+./portvakten.sh -f "$LP" -t 1 --format csv --skip-private > "$OUT" 2>&1
+assert_lacks 'skip-priv drop' '192.168.1.153' 'export+skip-private: LAN IPv4 absent from csv'
+assert_has   'skip-priv keep' '198.51.100.9'  'export+skip-private: public IP still present'
 
 # --- 5. Without --include-preauth, preauth lines are not counted ---
 ./portvakten.sh -f "$L" -t 5 --format csv > "$OUT" 2>&1
 assert_has 'nopreauth' '203.0.113.9,5,2,3,0,false' 'no -p: preauth line not counted (5 attempts, preauth 0, under threshold)'
 
 # --- 6. Format validation ---
-assert_exit1_err() { # label args...
+assert_exit1_err() { # label args...  (exit 1, [ERROR] on stderr, and empty stdout)
     local label="$1"; shift
     local rc=0
     ./portvakten.sh -f "$L" "$@" >"$TMP_DIR/so" 2>"$TMP_DIR/se" || rc=$?
-    if [ "$rc" -eq 1 ] && grep -q '\[ERROR\]' "$TMP_DIR/se"; then pass "$label"; else fail "$label"; fi
+    if [ "$rc" -eq 1 ] && grep -q '\[ERROR\]' "$TMP_DIR/se" && [ ! -s "$TMP_DIR/so" ]; then
+        pass "$label"
+    else
+        fail "$label"
+    fi
 }
 assert_exit1_err 'reject: unknown format'        -t 5 --format bogus
 assert_exit1_err 'reject: format needs a value'  -t 5 --format
 assert_exit1_err 'reject: format json + follow'  -t 5 --format json --follow
 assert_exit1_err 'reject: format csv + follow'   -t 5 --format csv --follow
-# A structured error must not leak onto stdout (which a pipe would capture).
-./portvakten.sh -f "$L" -t 5 --format bogus >"$TMP_DIR/so" 2>/dev/null || true
-if [ ! -s "$TMP_DIR/so" ]; then pass 'reject: nothing written to stdout on bad format'; else fail 'reject: nothing written to stdout on bad format'; fi
+assert_exit1_err 'reject: format tsv + follow'   -t 5 --format tsv --follow
 
 # --- 7. --format text is the default behaviour (banner present, flagged list) ---
 ./portvakten.sh -f "$L" -t 5 -p --format text > "$OUT" 2>&1
 assert_has 'text banner'  'PORTVAKTEN'                      'text: --format text keeps the human banner'
 assert_has 'text flagged' 'Suspected attacker: 203.0.113.9' 'text: --format text still lists flagged attackers'
+
+# --- 8. A failed analysis awk exits 1 with [ERROR], never a silent empty success ---
+# A real awk exits non-zero on a fatal error; a shim on PATH reproduces that. Without
+# the guard the structured formats would exit 0 with empty output, which downstream
+# would read as a clean "0 attackers" scan.
+AWKSHIM="$TMP_DIR/awkshim"; mkdir -p "$AWKSHIM"
+printf '#!/bin/sh\nexit 2\n' > "$AWKSHIM/awk"; chmod +x "$AWKSHIM/awk"
+for f in csv tsv json text; do
+    rc=0
+    PATH="$AWKSHIM:$PATH" ./portvakten.sh -f "$L" -t 5 --format "$f" >"$TMP_DIR/so" 2>"$TMP_DIR/se" || rc=$?
+    if [ "$rc" -eq 1 ] && grep -q '\[ERROR\]' "$TMP_DIR/se"; then
+        pass "awk failure: --format $f exits 1 with [ERROR]"
+    else
+        fail "awk failure: --format $f exits 1 with [ERROR] (rc=$rc)"
+    fi
+done
+rm -rf "$AWKSHIM"
+
+# --- 9. json_escape round-trips special characters in the log path ---
+# A path with a quote, backslash, tab, newline and a C0 control byte must still produce
+# valid JSON whose "logfile" decodes back to the exact path (catches a no-escape regression).
+if command -v python3 >/dev/null 2>&1; then
+    if python3 - "$L" <<'PY'
+import subprocess, sys, json, tempfile, shutil
+src = sys.argv[1]
+d = tempfile.mkdtemp()
+name = d + '/weird\x01-na\\me",\tlog\n.log'
+shutil.copy(src, name)
+p = subprocess.run(['./portvakten.sh', '-f', name, '-t', '5', '-p', '--format', 'json'],
+                   capture_output=True)
+shutil.rmtree(d, ignore_errors=True)
+if p.returncode != 0:
+    sys.exit(1)
+obj = json.loads(p.stdout.decode('utf-8'))   # raises on invalid JSON
+sys.exit(0 if obj.get('logfile') == name else 1)
+PY
+    then
+        pass 'json: special chars in the log path round-trip through valid JSON'
+    else
+        fail 'json: special chars in the log path round-trip through valid JSON'
+    fi
+else
+    echo "[SKIP] json path round-trip (python3 not available)"
+fi
 
 # --- Summary ---
 echo ""

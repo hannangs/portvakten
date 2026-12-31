@@ -411,6 +411,9 @@ BEGIN {
     # the global aggregates (needed by --stats and by every structured export).
     structured = (fmt == "csv" || fmt == "tsv" || fmt == "json")
     agg = (stats || structured)
+    # json_escape needs each byte's numeric value to escape C0 control characters.
+    # Under LC_ALL=C, sprintf("%c", n) is the single byte n, so this maps byte->value.
+    if (fmt == "json") for (oi = 1; oi <= 255; oi++) ord[sprintf("%c", oi)] = oi
 }
 
 {
@@ -460,8 +463,9 @@ BEGIN {
         else if (etype == "invalid") ipi[ip]++
         else                         ipp[ip]++
     }
-    # Top-username counting is only for the --stats text report.
-    if (stats) {
+    # Top-username counting is only for the --stats text report, so skip it when a
+    # structured export is in effect (that path wins in END and never uses users[]).
+    if (stats && !structured) {
         u = extract_user(msg)
         if (u != "") users[u]++
     }
@@ -493,9 +497,13 @@ function rank_flagged(    ip, i, j, max, t) {
 function uniq_count(    ip, c) { c = 0; for (ip in counts) c++; return c }
 function over_count(    ip, c) { c = 0; for (ip in counts) if (counts[ip] > threshold) c++; return c }
 
-# Escape a string for embedding in a JSON double-quoted value. Source IPs are already
-# validated to a safe character set; this mainly guards the log file path.
-function json_escape(s,    out, i, n, c) {
+# Escape a string for embedding in a JSON double-quoted value, per RFC 8259: the two
+# mandatory escapes (\ and "), the short escapes for the common control characters, and
+# \u00xx for every other C0 control byte (0x00-0x1F), which JSON forbids raw. Source IPs
+# are already validated to a safe character set; this mainly guards the log file path.
+# Known limitation: a non-UTF-8 byte in the path (e.g. 0xff) is passed through, so the
+# path should be valid UTF-8 for the output to be valid JSON interchange.
+function json_escape(s,    out, i, n, c, v) {
     out = ""; n = length(s)
     for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
@@ -504,7 +512,13 @@ function json_escape(s,    out, i, n, c) {
         else if (c == "\n") out = out "\\n"
         else if (c == "\t") out = out "\\t"
         else if (c == "\r") out = out "\\r"
-        else                out = out c
+        else {
+            v = ord[c] + 0
+            if      (v == 8)            out = out "\\b"
+            else if (v == 12)           out = out "\\f"
+            else if (v >= 1 && v <= 31) out = out sprintf("\\u%04x", v)
+            else                        out = out c
+        }
     }
     return out
 }
@@ -672,7 +686,14 @@ else
     # threshold. LC_ALL=C keeps parsing byte-oriented (see the follow branch).
     # PV_LOGFILE reaches awk via the environment (ENVIRON) so an odd character in the
     # path is not mangled by awk's -v backslash processing when it goes into the json.
-    PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" "$AWK_ENGINE" "$LOGFILE"
+    # Guard the analysis so a failed awk (e.g. a fatal read error) exits 1 with an
+    # [ERROR], never a silent exit 0 with empty or partial output. This matters most for
+    # the structured exports, whose advertised use is redirecting stdout into a file or
+    # a SIEM, where an empty file with success would look like a clean "0 attackers".
+    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" "$AWK_ENGINE" "$LOGFILE"; then
+        echo "[ERROR] Analysis failed while processing $LOGFILE." >&2
+        exit 1
+    fi
     # The closing line is part of the human report only; a structured export's stdout
     # stays clean for redirection into a file or a pipe.
     if [ "$FORMAT" = "text" ]; then

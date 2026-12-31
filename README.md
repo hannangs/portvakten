@@ -146,12 +146,15 @@ ip,attempts,failed,invalid,preauth,flagged
 
 The JSON form wraps the same per-IP records in a `summary` and `attack_types` envelope.
 All the usual filters still apply, so `--skip-private` and `--skip-prefix` shape what is
-exported. Records are emitted in no particular order, so pipe through `sort` if you want
-them ranked:
+exported. A structured `--format` takes precedence over `--stats` (you get the records,
+not the text report). Records are emitted in no particular order, so pipe through `sort`
+if you want them ranked, keeping the header on top:
 
 ```bash
 ./portvakten.sh -f /var/log/auth.log -t 5 --format json > attackers.json
-./portvakten.sh -f /var/log/auth.log -t 5 --format csv | sort -t, -k2,2nr   # busiest first
+# busiest first, header preserved:
+./portvakten.sh -f /var/log/auth.log -t 5 --format csv \
+  | { IFS= read -r h; printf '%s\n' "$h"; sort -t, -k2,2nr; }
 ```
 
 ## Example run
