@@ -52,6 +52,12 @@ detector already counts it, and is never stored or printed.
   honeypot is collecting real traffic. It shares the offline-lookup concern with the
   AbuseIPDB work in Phase 4, so the two can share plumbing.
 
+- ~~**Structured export (CSV / TSV / JSON)**~~ (done): `--format csv|tsv|json` emits one
+  record per source IP (attempts, per-type breakdown, flagged) on stdout with no banner,
+  so the data can go into a spreadsheet, a SIEM, or a map. `--skip-private` and
+  `--skip-prefix` still shape what is exported. XLSX is deferred (it needs a library, not
+  pure Bash); a one-line `--format csv | ...` into a converter covers it in the meantime.
+
 Build the attack-type breakdown first (local, demoable immediately); pair the country
 breakdown with the honeypot, when there is real data to point it at.
 

@@ -91,6 +91,7 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 | `-s` | `--stats` | Print a statistics summary instead of the alert list (one-time mode) | off |
 | | `--skip-private` | Ignore private/LAN source IPs (IPv4 10.x, 172.16-31.x, 192.168.x, 127.x, 169.254.x; IPv6 `::1`, `fe80::/10`, `fc00::/7`) | off |
 | | `--skip-prefix <cidr>` | Ignore source IPs inside a CIDR you specify (IPv4 or IPv6), e.g. your own home IPv6 `/64` | off |
+| | `--format <fmt>` | Output format: `text` (default), `csv`, `tsv` or `json` for export (one-time mode) | `text` |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
@@ -128,6 +129,32 @@ for IPv6) when you mean a single host.
 ```bash
 # Your ISP gave you 2001:db8:abcd:1234::/64; drop your own devices in it.
 ./portvakten.sh -f /var/log/auth.log -t 5 --stats --skip-prefix 2001:db8:abcd:1234::/64
+```
+
+## Export (CSV / TSV / JSON)
+
+`--format csv`, `--format tsv` or `--format json` turns the one-time analysis into a
+machine-readable export on stdout, with no banner, for a spreadsheet, a SIEM, or a map.
+Every source IP becomes one record with its attempt count, the per-type breakdown, and
+whether it crossed the threshold:
+
+```
+ip,attempts,failed,invalid,preauth,flagged
+203.0.113.42,350,0,342,8,true
+198.51.100.7,4,2,1,1,false
+```
+
+The JSON form wraps the same per-IP records in a `summary` and `attack_types` envelope.
+All the usual filters still apply, so `--skip-private` and `--skip-prefix` shape what is
+exported. A structured `--format` takes precedence over `--stats` (you get the records,
+not the text report). Records are emitted in no particular order, so pipe through `sort`
+if you want them ranked, keeping the header on top:
+
+```bash
+./portvakten.sh -f /var/log/auth.log -t 5 --format json > attackers.json
+# busiest first, header preserved:
+./portvakten.sh -f /var/log/auth.log -t 5 --format csv \
+  | { IFS= read -r h; printf '%s\n' "$h"; sort -t, -k2,2nr; }
 ```
 
 ## Example run

@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.7.0"
+VERSION="1.8.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -17,6 +17,7 @@ STATS=0                       # Print a statistics summary instead of the alert 
 SKIP_PRIVATE=0                # Drop private/LAN source IPs (our own traffic); enable with --skip-private
 SKIP_PREFIX=""                # Drop source IPs inside this IPv4/IPv6 CIDR; set with --skip-prefix <cidr>
 SKIP_PREFIX_SET=0             # Whether --skip-prefix was given, so an empty value is an error, not "unset"
+FORMAT="text"                 # Output format: text (default), csv, tsv or json; set with --format
 
 # --- Help text ---
 show_help() {
@@ -38,6 +39,11 @@ Options:
       --skip-prefix <cidr>  Ignore source IPs inside a CIDR you specify, e.g. your
                             own home IPv6 /64 whose global addresses --skip-private
                             cannot know are yours (example: 2001:db8:abcd:1234::/64)
+      --format <fmt>        Output format: text (default), csv, tsv or json. The
+                            structured formats print one record per source IP
+                            (ip, attempts, failed, invalid, preauth, flagged) to
+                            stdout with no banner, for export into a spreadsheet,
+                            SIEM or map. One-time only (not with --follow).
   -v, --version             Show version and exit
   -h, --help                Show this help text and exit
 
@@ -51,6 +57,8 @@ Examples:
   ./portvakten.sh -f /var/log/auth.log -t 5 --include-preauth
   ./portvakten.sh -f /var/log/auth.log -t 5 -p --stats --skip-private
   ./portvakten.sh -f /var/log/auth.log -t 5 --skip-prefix 2001:db8:abcd:1234::/64
+  ./portvakten.sh -f /var/log/auth.log -t 5 --format csv > attackers.csv
+  ./portvakten.sh -f /var/log/auth.log -t 5 --format json > attackers.json
 HELP
 }
 
@@ -83,6 +91,13 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             SKIP_PREFIX="$2"; SKIP_PREFIX_SET=1; shift 2
+            ;;
+        --format)
+            if [ $# -lt 2 ]; then
+                echo "[ERROR] Option $1 requires a value." >&2
+                exit 1
+            fi
+            FORMAT="$2"; shift 2
             ;;
         -v|--version)         echo "Portvakten $VERSION"; exit 0 ;;
         -h|--help)        show_help; exit 0 ;;
@@ -119,6 +134,22 @@ fi
 # not on an endless --follow stream.
 if [ "$STATS" -eq 1 ] && [ "$FOLLOW" -eq 1 ]; then
     echo "[ERROR] --stats cannot be combined with --follow." >&2
+    exit 1
+fi
+
+# The output format must be one we know how to emit.
+case "$FORMAT" in
+    text|csv|tsv|json) ;;
+    *)
+        echo "[ERROR] --format must be one of: text, csv, tsv, json (got: $FORMAT)" >&2
+        exit 1
+        ;;
+esac
+
+# A structured export summarises a whole log at once, so like --stats it only makes
+# sense on a finite file, not on an endless --follow stream.
+if [ "$FORMAT" != "text" ] && [ "$FOLLOW" -eq 1 ]; then
+    echo "[ERROR] --format $FORMAT cannot be combined with --follow (export is one-time)." >&2
     exit 1
 fi
 
@@ -376,6 +407,13 @@ BEGIN {
         if (index(pfx_net, ":") > 0) { pfx_v6 = 1; pfx_bits = v6_to_bits(pfx_net) }
         else                         { pfx_v6 = 0; pfx_bits = v4_to_bits(pfx_net) }
     }
+    # structured = a machine-readable export (csv/tsv/json); agg = whether to build
+    # the global aggregates (needed by --stats and by every structured export).
+    structured = (fmt == "csv" || fmt == "tsv" || fmt == "json")
+    agg = (stats || structured)
+    # json_escape needs each byte's numeric value to escape C0 control characters.
+    # Under LC_ALL=C, sprintf("%c", n) is the single byte n, so this maps byte->value.
+    if (fmt == "json") for (oi = 1; oi <= 255; oi++) ord[sprintf("%c", oi)] = oi
 }
 
 {
@@ -412,12 +450,22 @@ BEGIN {
 
     counts[ip]++
 
-    # Stats aggregates, only built when a report is requested.
-    if (stats) {
+    # Aggregates: --stats and the structured exports both need the global totals and
+    # the attack-type breakdown; the structured exports also keep per-IP type counts.
+    if (agg) {
         total++
         if (etype == "failed")       type_failed++
         else if (etype == "invalid") type_invalid++
         else                         type_preauth++
+    }
+    if (structured) {
+        if (etype == "failed")       ipf[ip]++
+        else if (etype == "invalid") ipi[ip]++
+        else                         ipp[ip]++
+    }
+    # Top-username counting is only for the --stats text report, so skip it when a
+    # structured export is in effect (that path wins in END and never uses users[]).
+    if (stats && !structured) {
         u = extract_user(msg)
         if (u != "") users[u]++
     }
@@ -445,8 +493,71 @@ function rank_flagged(    ip, i, j, max, t) {
     return nf
 }
 
+# Count unique source IPs, and those over the threshold (for the json summary).
+function uniq_count(    ip, c) { c = 0; for (ip in counts) c++; return c }
+function over_count(    ip, c) { c = 0; for (ip in counts) if (counts[ip] > threshold) c++; return c }
+
+# Escape a string for embedding in a JSON double-quoted value, per RFC 8259: the two
+# mandatory escapes (\ and "), the short escapes for the common control characters, and
+# \u00xx for every other C0 control byte (0x00-0x1F), which JSON forbids raw. Source IPs
+# are already validated to a safe character set; this mainly guards the log file path.
+# Known limitation: a non-UTF-8 byte in the path (e.g. 0xff) is passed through, so the
+# path should be valid UTF-8 for the output to be valid JSON interchange.
+function json_escape(s,    out, i, n, c, v) {
+    out = ""; n = length(s)
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if      (c == "\\") out = out "\\\\"
+        else if (c == "\"") out = out "\\\""
+        else if (c == "\n") out = out "\\n"
+        else if (c == "\t") out = out "\\t"
+        else if (c == "\r") out = out "\\r"
+        else {
+            v = ord[c] + 0
+            if      (v == 8)            out = out "\\b"
+            else if (v == 12)           out = out "\\f"
+            else if (v >= 1 && v <= 31) out = out sprintf("\\u%04x", v)
+            else                        out = out c
+        }
+    }
+    return out
+}
+
+# Emit every source IP as a record, in no guaranteed order (pipe through sort if you
+# want ordering). Both the csv/tsv table and the json document are built here, so the
+# two never drift. flagged is true when the IP is over the threshold.
+function emit_structured(    ip, sep, flg, first) {
+    if (fmt == "json") {
+        printf "{\n"
+        printf "  \"logfile\": \"%s\",\n", json_escape(ENVIRON["PV_LOGFILE"])
+        printf "  \"threshold\": %d,\n", threshold
+        printf "  \"summary\": {\"total_attempts\": %d, \"unique_source_ips\": %d, \"over_threshold\": %d},\n", total, uniq_count(), over_count()
+        printf "  \"attack_types\": {\"failed\": %d, \"invalid\": %d, \"preauth\": %d},\n", type_failed, type_invalid, type_preauth
+        printf "  \"sources\": ["
+        first = 1
+        for (ip in counts) {
+            printf "%s\n    {\"ip\": \"%s\", \"attempts\": %d, \"failed\": %d, \"invalid\": %d, \"preauth\": %d, \"flagged\": %s}", \
+                   (first ? "" : ","), json_escape(ip), counts[ip], ipf[ip] + 0, ipi[ip] + 0, ipp[ip] + 0, \
+                   (counts[ip] > threshold ? "true" : "false")
+            first = 0
+        }
+        printf "%s]\n}\n", (first ? "" : "\n  ")
+        return
+    }
+    # csv or tsv: one record per line, a header first.
+    sep = (fmt == "tsv") ? "\t" : ","
+    printf "ip%sattempts%sfailed%sinvalid%spreauth%sflagged\n", sep, sep, sep, sep, sep
+    for (ip in counts) {
+        flg = (counts[ip] > threshold) ? "true" : "false"
+        printf "%s%s%d%s%d%s%d%s%d%s%s\n", ip, sep, counts[ip], sep, ipf[ip] + 0, sep, ipi[ip] + 0, sep, ipp[ip] + 0, sep, flg
+    }
+}
+
 END {
-    if (stats) {
+    if (structured) {
+        # --- Machine-readable export (one-time mode only) ---
+        emit_structured()
+    } else if (stats) {
         # --- Statistics report (one-time mode only) ---
         n = rank_flagged()
         print "[*] Suspected attackers (over threshold):"
@@ -517,11 +628,14 @@ if [ "$SKIP_PREFIX_SET" -eq 1 ]; then
 fi
 
 # --- Banner ---
-echo "=================================================="
-echo " PORTVAKTEN $VERSION - SSH Brute-Force Detector"
-echo " Log file: $LOGFILE | Threshold: $THRESHOLD attempts"
-echo "=================================================="
-echo ""
+# Suppressed for the structured formats, whose stdout must be clean csv/tsv/json.
+if [ "$FORMAT" = "text" ]; then
+    echo "=================================================="
+    echo " PORTVAKTEN $VERSION - SSH Brute-Force Detector"
+    echo " Log file: $LOGFILE | Threshold: $THRESHOLD attempts"
+    echo "=================================================="
+    echo ""
+fi
 
 # --- Analysis ---
 if [ "$FOLLOW" -eq 1 ]; then
@@ -560,7 +674,7 @@ if [ "$FOLLOW" -eq 1 ]; then
     # would defer it until tail -F returned, which never happens. LC_ALL=C makes
     # awk treat the log as bytes, so odd bytes in an attacker-controlled username
     # cannot trigger a locale warning or change matching.
-    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" "$AWK_ENGINE" <&3 &
+    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=text "$AWK_ENGINE" <&3 &
     AWK_PID=$!
 
     # If tail exits on its own (e.g. the file becomes unreadable), awk reaches EOF
@@ -570,7 +684,20 @@ if [ "$FOLLOW" -eq 1 ]; then
 else
     # One-time mode (default): scan the whole file and report IPs over the
     # threshold. LC_ALL=C keeps parsing byte-oriented (see the follow branch).
-    LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" "$AWK_ENGINE" "$LOGFILE"
-    echo ""
-    echo "[*] Analysis complete."
+    # PV_LOGFILE reaches awk via the environment (ENVIRON) so an odd character in the
+    # path is not mangled by awk's -v backslash processing when it goes into the json.
+    # Guard the analysis so a failed awk (e.g. a fatal read error) exits 1 with an
+    # [ERROR], never a silent exit 0 with empty or partial output. This matters most for
+    # the structured exports, whose advertised use is redirecting stdout into a file or
+    # a SIEM, where an empty file with success would look like a clean "0 attackers".
+    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" "$AWK_ENGINE" "$LOGFILE"; then
+        echo "[ERROR] Analysis failed while processing $LOGFILE." >&2
+        exit 1
+    fi
+    # The closing line is part of the human report only; a structured export's stdout
+    # stays clean for redirection into a file or a pipe.
+    if [ "$FORMAT" = "text" ]; then
+        echo ""
+        echo "[*] Analysis complete."
+    fi
 fi
