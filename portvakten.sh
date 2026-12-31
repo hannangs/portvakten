@@ -16,6 +16,7 @@ INCLUDE_PREAUTH=0             # Also count [preauth] disconnect lines; enable wi
 STATS=0                       # Print a statistics summary instead of the alert list; enable with -s/--stats (one-time only)
 SKIP_PRIVATE=0                # Drop private/LAN source IPs (our own traffic); enable with --skip-private
 SKIP_PREFIX=""                # Drop source IPs inside this IPv4/IPv6 CIDR; set with --skip-prefix <cidr>
+SKIP_PREFIX_SET=0             # Whether --skip-prefix was given, so an empty value is an error, not "unset"
 
 # --- Help text ---
 show_help() {
@@ -81,7 +82,7 @@ while [[ $# -gt 0 ]]; do
                 echo "[ERROR] Option $1 requires a value." >&2
                 exit 1
             fi
-            SKIP_PREFIX="$2"; shift 2
+            SKIP_PREFIX="$2"; SKIP_PREFIX_SET=1; shift 2
             ;;
         -v|--version)         echo "Portvakten $VERSION"; exit 0 ;;
         -h|--help)        show_help; exit 0 ;;
@@ -497,8 +498,19 @@ AWK
 # A --skip-prefix value must be a well-formed CIDR. Validate it with the engine's
 # own address parser (one source of truth, so the check and the live filter can
 # never disagree) before any work, so a typo is reported up front instead of
-# silently matching nothing. The pass reads no input and prints only on error.
-if [ -n "$SKIP_PREFIX" ]; then
+# silently matching nothing. SKIP_PREFIX_SET, not an empty-string test, gates this:
+# "--skip-prefix ''" is a given-but-empty value (an error), not an absent flag, so
+# it must not silently drop a requested filter and exit 0.
+if [ "$SKIP_PREFIX_SET" -eq 1 ]; then
+    # A backslash in the value would be expanded by awk's -v (e.g. \057 becomes "/"),
+    # silently changing the CIDR, so reject it here before it ever reaches awk.
+    case "$SKIP_PREFIX" in
+        *\\*)
+            echo "[ERROR] --skip-prefix must not contain a backslash: $SKIP_PREFIX" >&2
+            exit 1
+            ;;
+    esac
+    # The pass reads no input and prints only on error (an [ERROR] on stderr, exit 1).
     if ! LC_ALL=C awk -v skip_prefix="$SKIP_PREFIX" -v check_prefix=1 "$AWK_ENGINE" </dev/null; then
         exit 1
     fi

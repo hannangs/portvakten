@@ -131,10 +131,15 @@ assert_has 'combo total'      'Total attempts:      7'  'combo: stats total coun
 
 # --- 9. Malformed CIDRs are rejected up front (exit 1); valid ones are accepted ---
 assert_reject() { # label value
-    if ./portvakten.sh -f "$BASE" -t 5 --skip-prefix "$2" >/dev/null 2>&1; then
-        fail "$1"
-    else
+    # A rejection must exit 1 (AGENTS.md: 1 on any error) AND print [ERROR] to
+    # stderr. stdout and stderr go to separate files so a regression to another exit
+    # code, or an error sent to stdout / without the [ERROR] tag, is caught.
+    local rc=0
+    ./portvakten.sh -f "$BASE" -t 5 --skip-prefix "$2" >"$TMP_DIR/so" 2>"$TMP_DIR/se" || rc=$?
+    if [ "$rc" -eq 1 ] && grep -q '\[ERROR\]' "$TMP_DIR/se"; then
         pass "$1"
+    else
+        fail "$1"
     fi
 }
 assert_accept() { # label value
@@ -153,18 +158,32 @@ assert_reject 'reject: triple colon'     '2001:db8:::1/64'
 assert_reject 'reject: negative prefix'  '203.0.113.0/-1'
 assert_reject 'reject: empty prefix'     '203.0.113.0/'
 assert_reject 'reject: non-numeric len'  '203.0.113.0/ab'
+assert_reject 'reject: empty value'      ''
+assert_reject 'reject: backslash'        '203.0.113.0\05724'
 assert_accept 'accept: v4 /24'           '203.0.113.0/24'
 assert_accept 'accept: v4 /0'            '0.0.0.0/0'
 assert_accept 'accept: v6 /64'           '2001:db8:abcd:1234::/64'
 assert_accept 'accept: v6 /128 host'     '2001:db8::1/128'
 assert_accept 'accept: v6 ::/0'          '::/0'
 
-# --- 10. --skip-prefix needs a value ---
-if ./portvakten.sh -f "$BASE" -t 5 --skip-prefix >/dev/null 2>&1; then
-    fail 'missing value: --skip-prefix with no argument exits 1'
+# --- 10. --skip-prefix needs a value (exit 1 + [ERROR] on stderr) ---
+mv_rc=0
+./portvakten.sh -f "$BASE" -t 5 --skip-prefix >"$TMP_DIR/so" 2>"$TMP_DIR/se" || mv_rc=$?
+if [ "$mv_rc" -eq 1 ] && grep -q '\[ERROR\]' "$TMP_DIR/se"; then
+    pass 'missing value: --skip-prefix with no argument exits 1 with [ERROR]'
 else
-    pass 'missing value: --skip-prefix with no argument exits 1'
+    fail 'missing value: --skip-prefix with no argument exits 1 with [ERROR]'
 fi
+
+# --- 11. Extra matching coverage: /128 host and 0.0.0.0/0 (locks in the edges) ---
+./portvakten.sh -f "$BASE" -t 5 --skip-prefix 2001:db8:9999::5/128 > "$OUT" 2>&1
+assert_lacks 'v6 /128 in'  '2001:db8:9999::5'                       'skip-prefix v6 /128: exact host dropped'
+assert_has   'v6 /128 oth' '2001:db8:abcd:1234:b1d2:8be3:df31:4fba' 'skip-prefix v6 /128: other IPv6 kept'
+./portvakten.sh -f "$BASE" -t 5 --skip-prefix 2001:db8:9999::6/128 > "$OUT" 2>&1
+assert_has   'v6 /128 out' '2001:db8:9999::5'                       'skip-prefix v6 /128: neighbouring host kept'
+./portvakten.sh -f "$BASE" -t 5 --skip-prefix 0.0.0.0/0 > "$OUT" 2>&1
+assert_lacks 'v4 /0 drops' '203.0.113.42'                           'skip-prefix 0.0.0.0/0: drops all IPv4'
+assert_has   'v4 /0 keeps' '2001:db8:9999::5'                       'skip-prefix 0.0.0.0/0: leaves IPv6 untouched'
 
 # --- Summary ---
 echo ""

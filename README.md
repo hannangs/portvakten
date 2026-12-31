@@ -121,7 +121,9 @@ routable addresses, so your home network sits in a public `/64` that `--skip-pri
 cannot know is yours. Point `--skip-prefix` at that `/64` and your own IPv6 traffic
 stops showing up as an attacker, the same way `192.168.x` does under `--skip-private`.
 The value is validated as a CIDR up front, and a prefix only ever filters its own
-family, so an IPv4 prefix never affects IPv6 sources or vice versa.
+family, so an IPv4 prefix never affects IPv6 sources or vice versa. Host bits are
+masked off, so `203.0.113.42/24` behaves as `203.0.113.0/24`; use `/32` (or `/128`
+for IPv6) when you mean a single host.
 
 ```bash
 # Your ISP gave you 2001:db8:abcd:1234::/64; drop your own devices in it.
