@@ -49,5 +49,8 @@ jobs:
       - name: IPv6 detection tests
         run: bash tests/ipv6-test.sh
 
+      - name: CIDR skip-prefix tests
+        run: bash tests/skip-prefix-test.sh
+
       - name: Stress test (exact counts and injection)
         run: bash tests/stress-test.sh --sizes "3000 6000"

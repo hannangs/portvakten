@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.6.0"
+VERSION="1.7.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -15,6 +15,7 @@ FOLLOW=0                      # Watch the log in real time when set to 1; enable
 INCLUDE_PREAUTH=0             # Also count [preauth] disconnect lines; enable with -p/--include-preauth
 STATS=0                       # Print a statistics summary instead of the alert list; enable with -s/--stats (one-time only)
 SKIP_PRIVATE=0                # Drop private/LAN source IPs (our own traffic); enable with --skip-private
+SKIP_PREFIX=""                # Drop source IPs inside this IPv4/IPv6 CIDR; set with --skip-prefix <cidr>
 
 # --- Help text ---
 show_help() {
@@ -33,6 +34,9 @@ Options:
       --skip-private        Ignore private/LAN source IPs, e.g. your own admin
                             traffic (IPv4 10.x, 172.16-31.x, 192.168.x, 127.x,
                             169.254.x; IPv6 ::1, fe80::/10, fc00::/7)
+      --skip-prefix <cidr>  Ignore source IPs inside a CIDR you specify, e.g. your
+                            own home IPv6 /64 whose global addresses --skip-private
+                            cannot know are yours (example: 2001:db8:abcd:1234::/64)
   -v, --version             Show version and exit
   -h, --help                Show this help text and exit
 
@@ -45,6 +49,7 @@ Examples:
   ./portvakten.sh -f /var/log/auth.log -t 5 --follow
   ./portvakten.sh -f /var/log/auth.log -t 5 --include-preauth
   ./portvakten.sh -f /var/log/auth.log -t 5 -p --stats --skip-private
+  ./portvakten.sh -f /var/log/auth.log -t 5 --skip-prefix 2001:db8:abcd:1234::/64
 HELP
 }
 
@@ -71,6 +76,13 @@ while [[ $# -gt 0 ]]; do
         -p|--include-preauth) INCLUDE_PREAUTH=1; shift ;;
         -s|--stats)           STATS=1; shift ;;
         --skip-private)       SKIP_PRIVATE=1; shift ;;
+        --skip-prefix)
+            if [ $# -lt 2 ]; then
+                echo "[ERROR] Option $1 requires a value." >&2
+                exit 1
+            fi
+            SKIP_PREFIX="$2"; shift 2
+            ;;
         -v|--version)         echo "Portvakten $VERSION"; exit 0 ;;
         -h|--help)        show_help; exit 0 ;;
         *)
@@ -108,13 +120,6 @@ if [ "$STATS" -eq 1 ] && [ "$FOLLOW" -eq 1 ]; then
     echo "[ERROR] --stats cannot be combined with --follow." >&2
     exit 1
 fi
-
-# --- Banner ---
-echo "=================================================="
-echo " PORTVAKTEN $VERSION - SSH Brute-Force Detector"
-echo " Log file: $LOGFILE | Threshold: $THRESHOLD attempts"
-echo "=================================================="
-echo ""
 
 # --- Analysis engine (single pass in awk) ---
 # Both one-time and --follow mode feed lines through this one awk program, so
@@ -210,6 +215,98 @@ function is_private_v6(ip,    lo, first, g, n, i) {
     return 1
 }
 
+# --- CIDR prefix matching (for --skip-prefix) ---
+# A decimal value to a fixed-width binary string, high bit first.
+function num_to_bits(val, width,    b, j) {
+    b = ""
+    for (j = width - 1; j >= 0; j--) b = b (int(val / (2 ^ j)) % 2)
+    return b
+}
+
+# A hex group (1-4 digits) to its numeric value, or -1 if it is not hex.
+function hex_to_num(h,    n, i, d) {
+    h = tolower(h); n = 0
+    for (i = 1; i <= length(h); i++) {
+        d = index("0123456789abcdef", substr(h, i, 1)) - 1
+        if (d < 0) return -1
+        n = n * 16 + d
+    }
+    return n
+}
+
+# An IPv4 address to a 32-bit binary string, or "" if it is not a valid dotted quad.
+function v4_to_bits(ip,    o, n, i, bits) {
+    n = split(ip, o, ".")
+    if (n != 4) return ""
+    bits = ""
+    for (i = 1; i <= 4; i++) {
+        if (!valid_octet(o[i])) return ""
+        bits = bits num_to_bits(o[i] + 0, 8)
+    }
+    return bits
+}
+
+# An IPv6 address to a 128-bit binary string, or "" if invalid. A single "::" is
+# expanded to the right number of zero groups, so every address becomes eight
+# 16-bit groups before being turned into bits.
+function v6_to_bits(ip,    lo, pos, before, after, bg, ag, nb, na, miss, groups, i, val, bits) {
+    lo = tolower(ip)
+    if (!valid_ipv6(lo)) return ""
+    pos = index(lo, "::")
+    if (pos > 0) {
+        before = substr(lo, 1, pos - 1)
+        after  = substr(lo, pos + 2)
+        nb = (before == "") ? 0 : split(before, bg, ":")
+        na = (after  == "") ? 0 : split(after,  ag, ":")
+        miss = 8 - nb - na
+        if (miss < 1) return ""
+        for (i = 1; i <= nb; i++)   groups[i] = bg[i]
+        for (i = 1; i <= miss; i++) groups[nb + i] = "0"
+        for (i = 1; i <= na; i++)   groups[nb + miss + i] = ag[i]
+    } else {
+        if (split(lo, bg, ":") != 8) return ""
+        for (i = 1; i <= 8; i++) groups[i] = bg[i]
+    }
+    bits = ""
+    for (i = 1; i <= 8; i++) {
+        if (groups[i] == "") return ""
+        val = hex_to_num(groups[i])
+        if (val < 0) return ""
+        bits = bits num_to_bits(val, 16)
+    }
+    return bits
+}
+
+# Validate a CIDR string ("<ipv4>/0-32" or "<ipv6>/0-128") for --skip-prefix.
+function valid_cidr(cidr,    slash, net, plen, maxlen, bits) {
+    slash = index(cidr, "/")
+    if (slash == 0) return 0
+    net  = substr(cidr, 1, slash - 1)
+    plen = substr(cidr, slash + 1)
+    if (net == "" || plen !~ /^[0-9]+$/) return 0
+    if (index(net, ":") > 0) { maxlen = 128; bits = v6_to_bits(net) }
+    else                     { maxlen = 32;  bits = v4_to_bits(net) }
+    if (bits == "") return 0
+    return ((plen + 0) <= maxlen)
+}
+
+# True if ip falls inside the prefix precomputed in BEGIN (pfx_bits/pfx_len/pfx_v6).
+# Families must match; an unparseable prefix or address matches nothing, so a bad
+# filter can never silently drop a real attacker.
+function in_prefix(ip,    ipbits) {
+    if (pfx_bits == "") return 0
+    if (pfx_v6) {
+        if (index(ip, ":") == 0) return 0
+        ipbits = v6_to_bits(ip)
+    } else {
+        if (index(ip, ":") > 0) return 0
+        ipbits = v4_to_bits(ip)
+    }
+    if (ipbits == "") return 0
+    if (pfx_len == 0) return 1
+    return (substr(ipbits, 1, pfx_len) == substr(pfx_bits, 1, pfx_len))
+}
+
 # Return sshd's real source IP from the message. Scan every "from <addr> port"
 # left to right (addr is IPv4 or IPv6), keep only valid ones, then return the first
 # match for disconnect lines and the last match otherwise. The candidate character
@@ -259,6 +356,27 @@ function extract_user(msg,    s, a, u) {
     return u
 }
 
+BEGIN {
+    # --skip-prefix validation pass (check_prefix=1): check the CIDR and exit,
+    # reading no input and printing nothing on success. This is the one source of
+    # truth for the filter's address parsing, shared with the live filter below.
+    if (check_prefix) {
+        if (!valid_cidr(skip_prefix)) {
+            printf "[ERROR] Invalid --skip-prefix value (expected an IPv4 or IPv6 CIDR like 192.0.2.0/24 or 2001:db8::/64): %s\n", skip_prefix > "/dev/stderr"
+            exit 1
+        }
+        exit 0
+    }
+    # Precompute the prefix once (family, network bits, length) for in_prefix().
+    if (skip_prefix != "") {
+        pfx_slash = index(skip_prefix, "/")
+        pfx_net   = substr(skip_prefix, 1, pfx_slash - 1)
+        pfx_len   = substr(skip_prefix, pfx_slash + 1) + 0
+        if (index(pfx_net, ":") > 0) { pfx_v6 = 1; pfx_bits = v6_to_bits(pfx_net) }
+        else                         { pfx_v6 = 0; pfx_bits = v4_to_bits(pfx_net) }
+    }
+}
+
 {
     # Take the message after sshd's own first "sshd[pid]: " prefix. Modern OpenSSH
     # logs per-connection work under "sshd-session[pid]: ", so accept that too.
@@ -285,6 +403,11 @@ function extract_user(msg,    s, a, u) {
     # With --skip-private, drop LAN/loopback/link-local sources (our own traffic),
     # so they never count toward detection or the stats.
     if (skip_private && is_private(ip)) next
+
+    # With --skip-prefix, drop sources inside the operator's own CIDR (e.g. the
+    # home IPv6 /64), which --skip-private cannot recognise as local because its
+    # addresses are globally routable, not RFC1918/link-local.
+    if (skip_prefix != "" && in_prefix(ip)) next
 
     counts[ip]++
 
@@ -371,6 +494,23 @@ END {
 AWK
 )
 
+# A --skip-prefix value must be a well-formed CIDR. Validate it with the engine's
+# own address parser (one source of truth, so the check and the live filter can
+# never disagree) before any work, so a typo is reported up front instead of
+# silently matching nothing. The pass reads no input and prints only on error.
+if [ -n "$SKIP_PREFIX" ]; then
+    if ! LC_ALL=C awk -v skip_prefix="$SKIP_PREFIX" -v check_prefix=1 "$AWK_ENGINE" </dev/null; then
+        exit 1
+    fi
+fi
+
+# --- Banner ---
+echo "=================================================="
+echo " PORTVAKTEN $VERSION - SSH Brute-Force Detector"
+echo " Log file: $LOGFILE | Threshold: $THRESHOLD attempts"
+echo "=================================================="
+echo ""
+
 # --- Analysis ---
 if [ "$FOLLOW" -eq 1 ]; then
     # Follow the log through a process substitution so we keep tail's own PID and
@@ -408,7 +548,7 @@ if [ "$FOLLOW" -eq 1 ]; then
     # would defer it until tail -F returned, which never happens. LC_ALL=C makes
     # awk treat the log as bytes, so odd bytes in an attacker-controlled username
     # cannot trigger a locale warning or change matching.
-    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" "$AWK_ENGINE" <&3 &
+    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" "$AWK_ENGINE" <&3 &
     AWK_PID=$!
 
     # If tail exits on its own (e.g. the file becomes unreadable), awk reaches EOF
@@ -418,7 +558,7 @@ if [ "$FOLLOW" -eq 1 ]; then
 else
     # One-time mode (default): scan the whole file and report IPs over the
     # threshold. LC_ALL=C keeps parsing byte-oriented (see the follow branch).
-    LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" "$AWK_ENGINE" "$LOGFILE"
+    LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" "$AWK_ENGINE" "$LOGFILE"
     echo ""
     echo "[*] Analysis complete."
 fi

@@ -60,6 +60,11 @@ breakdown with the honeypot, when there is real data to point it at.
 - **AbuseIPDB reputation** (#4): enrich flagged IPs with an external reputation lookup.
 - ~~**IPv6 support**~~ (done): both IPv4 and IPv6 sources are detected, filtered by
   `--skip-private` (link-local, unique-local, loopback), and counted in the stats.
+- ~~**`--skip-prefix <cidr>` own-network filter**~~ (done): drop sources inside an
+  operator-named IPv4 or IPv6 CIDR. Needed because IPv6 has no NAT, so your own devices
+  have globally routable addresses in a public `/64` that `--skip-private` cannot know
+  is yours. A natural follow-up is accepting several prefixes at once (home `/64` plus a
+  VPN range).
 
 ## Phase 5: Productionizing
 

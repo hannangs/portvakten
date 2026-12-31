@@ -63,7 +63,7 @@ Before opening a pull request, run and confirm:
 - `./portvakten.sh -f test-auth.log -t 5`: flags 203.0.113.42 and 192.0.2.55
 - `./portvakten.sh -f missing.log`: prints an error and exits 1
 - `./portvakten.sh -t abc -f test-auth.log`: rejects the non-numeric threshold, exits 1
-- `bash tests/event-matching-test.sh`, `bash tests/stats-test.sh`, `bash tests/ipv6-test.sh`, and `bash tests/stress-test.sh --sizes "3000 6000"`: all pass
+- `bash tests/event-matching-test.sh`, `bash tests/stats-test.sh`, `bash tests/ipv6-test.sh`, `bash tests/skip-prefix-test.sh`, and `bash tests/stress-test.sh --sizes "3000 6000"`: all pass
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request, so a red check
 blocks the merge. Run them locally first anyway; a reviewer confirms, it does not assume.

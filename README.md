@@ -90,6 +90,7 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 | `-p` | `--include-preauth` | Also count `[preauth]` disconnect lines (noisy) | off |
 | `-s` | `--stats` | Print a statistics summary instead of the alert list (one-time mode) | off |
 | | `--skip-private` | Ignore private/LAN source IPs (IPv4 10.x, 172.16-31.x, 192.168.x, 127.x, 169.254.x; IPv6 `::1`, `fe80::/10`, `fc00::/7`) | off |
+| | `--skip-prefix <cidr>` | Ignore source IPs inside a CIDR you specify (IPv4 or IPv6), e.g. your own home IPv6 `/64` | off |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
@@ -112,6 +113,19 @@ only the outside world.
 
 ```bash
 ./portvakten.sh -f /var/log/auth.log -t 5 -p --stats --skip-private
+```
+
+`--skip-prefix <cidr>` drops source IPs inside a CIDR you name, for either family.
+It exists because of a quirk of IPv6: with no NAT, your own devices have globally
+routable addresses, so your home network sits in a public `/64` that `--skip-private`
+cannot know is yours. Point `--skip-prefix` at that `/64` and your own IPv6 traffic
+stops showing up as an attacker, the same way `192.168.x` does under `--skip-private`.
+The value is validated as a CIDR up front, and a prefix only ever filters its own
+family, so an IPv4 prefix never affects IPv6 sources or vice versa.
+
+```bash
+# Your ISP gave you 2001:db8:abcd:1234::/64; drop your own devices in it.
+./portvakten.sh -f /var/log/auth.log -t 5 --stats --skip-prefix 2001:db8:abcd:1234::/64
 ```
 
 ## Example run
