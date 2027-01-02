@@ -138,12 +138,14 @@ that would eventually cross a cumulative count.
 ./portvakten.sh -f /var/log/auth.log -t 5 --window 10
 ```
 
-It needs ISO 8601 timestamps in the log (`2027-01-02T10:00:01+01:00`), which is what
-modern rsyslog writes; a line whose timestamp cannot be parsed is still counted but is
-skipped for windowing. It works in every mode (`--stats`, `--format`, `--enrich`, and
-`--follow`), and in `--follow` it also keeps memory flat by ageing out IPs with no recent
-activity. The window assumes the log is in chronological order, as `auth.log` and
-`--follow` both are.
+It needs well-formed ISO 8601 timestamps in the log (`2027-01-02T10:00:01+01:00`), which
+is what modern rsyslog writes; the timestamp's shape is validated, not its calendar values,
+so a well-formed but nonsensical date (say, month 99) is taken at face value, and a line
+whose timestamp cannot be parsed at all is still counted but is skipped for windowing. It
+works in every mode (`--stats`, `--format`, `--enrich`, and `--follow`), and in `--follow`
+it also keeps memory flat by ageing out IPs with no recent activity, so an IP that falls
+quiet for longer than the window and then bursts again is alerted again. The window assumes
+the log is in chronological order, as `auth.log` and `--follow` both are.
 
 ## Statistics
 
