@@ -42,6 +42,8 @@ cat > "$STUB" <<'STUBEOF'
 #!/bin/sh
 case "$1" in
   203.0.113.9)    echo '{"data":{"abuseConfidenceScore":100,"totalReports":1523,"countryCode":"NL"}}' ;;
+  203.0.113.10)   echo '{"data":{"abuseConfidenceScore":100,"totalReports":900,"countryCode":"NL"}}' ;;
+  198.51.100.8)   echo '{"data":{"abuseConfidenceScore":100,"totalReports":50,"countryCode":"CN"}}' ;;
   2001:db8:aa::7) echo '{"data":{"abuseConfidenceScore":65,"totalReports":42,"countryCode":"DE"}}' ;;
   *)              echo '{"data":{"abuseConfidenceScore":0,"totalReports":0,"countryCode":"ZZ"}}' ;;
 esac
@@ -137,7 +139,30 @@ else
 fi
 rm -rf "$SHIMDIR"
 
-# --- 9. No leftover reputation/flag temp files (scoped to our TMPDIR) ---
+# --- 9. Country breakdown (--stats and json, --enrich only) ---
+# On the main log: 203.0.113.9 -> NL (6), 2001:db8:aa::7 -> DE (7); sorted by attempts.
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$L" -t 5 --stats --enrich > "$OUT" 2>&1
+assert_has 'cc header' '[*] Flagged by country:'     'country: breakdown section present in --stats'
+assert_has 'cc de'     'DE: 7 attempts from 1 IP'    'country: DE line (one IP, sorted first by attempts)'
+assert_has 'cc nl'     'NL: 6 attempts from 1 IP'    'country: NL line'
+# Without --enrich there is no country section (no country data to aggregate).
+./portvakten.sh -f "$L" -t 5 --stats > "$OUT" 2>&1
+assert_lacks 'cc none' 'Flagged by country' 'country: no breakdown without --enrich'
+# Aggregation across two IPs in one country, and the json countries array.
+CCLOG="$TMP_DIR/cc.log"; : > "$CCLOG"
+for i in 1 2 3 4 5 6;       do printf '2027-01-02T11:00:%02d+01:00 h sshd-session[4%d]: Invalid user a from 203.0.113.9 port 40%d\n'  "$i" "$i" "$i" >> "$CCLOG"; done
+for i in 1 2 3 4 5 6 7 8;   do printf '2027-01-02T11:01:%02d+01:00 h sshd-session[5%d]: Invalid user a from 203.0.113.10 port 50%d\n' "$i" "$i" "$i" >> "$CCLOG"; done
+for i in 1 2 3 4 5 6 7;     do printf '2027-01-02T11:02:%02d+01:00 h sshd-session[6%d]: Invalid user a from 198.51.100.8 port 60%d\n' "$i" "$i" "$i" >> "$CCLOG"; done
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$CCLOG" -t 5 --stats --enrich > "$OUT" 2>&1
+assert_has 'cc agg nl' 'NL: 14 attempts from 2 IPs' 'country: two IPs in one country aggregated'
+assert_has 'cc agg cn' 'CN: 7 attempts from 1 IP'   'country: single-IP country line'
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$CCLOG" -t 5 --format json --enrich > "$OUT" 2>&1
+assert_has 'cc json' '"countries": [{"code": "NL", "ips": 2, "attempts": 14}, {"code": "CN", "ips": 1, "attempts": 7}]' 'country: json countries array (sorted by attempts)'
+# Failed lookups group under "??".
+PV_ABUSE_FETCH="$FAILSTUB" ./portvakten.sh -f "$L" -t 5 --stats --enrich > "$OUT" 2>&1
+assert_has 'cc unknown' '??: 13 attempts from 2 IPs' 'country: failed lookups grouped as ??'
+
+# --- 10. No leftover reputation/flag temp files (scoped to our TMPDIR) ---
 leftover=$(find "$TMP_DIR" -maxdepth 1 \( -name 'portvakten-rep.*' -o -name 'portvakten-flag.*' \) 2>/dev/null | wc -l)
 if [ "$leftover" -eq 0 ]; then
     pass 'cleanup: no leftover reputation/flag temp files'
