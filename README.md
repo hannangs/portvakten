@@ -92,6 +92,7 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 | | `--skip-private` | Ignore private/LAN source IPs (IPv4 10.x, 172.16-31.x, 192.168.x, 127.x, 169.254.x; IPv6 `::1`, `fe80::/10`, `fc00::/7`) | off |
 | | `--skip-prefix <cidr>` | Ignore source IPs inside a CIDR you specify (IPv4 or IPv6), e.g. your own home IPv6 `/64` | off |
 | | `--format <fmt>` | Output format: `text` (default), `csv`, `tsv` or `json` for export (one-time mode) | `text` |
+| | `--enrich` | Look up each flagged IP on AbuseIPDB and add its abuse score, report count and country (one-time; needs `jq` and an API key) | off |
 | `-v` | `--version` | Show version and exit | |
 | `-h` | `--help` | Show help text and exit | |
 
@@ -156,6 +157,36 @@ if you want them ranked, keeping the header on top:
 ./portvakten.sh -f /var/log/auth.log -t 5 --format csv \
   | { IFS= read -r h; printf '%s\n' "$h"; sort -t, -k2,2nr; }
 ```
+
+## AbuseIPDB enrichment
+
+`--enrich` looks up each flagged IP on [AbuseIPDB](https://www.abuseipdb.com/) and adds
+its abuse confidence score, total report count and country to the report and to the
+json/csv/tsv export. It turns "18 flagged IPs" into "18 flagged IPs, most already
+reported thousands of times":
+
+```
+[!] Suspected attacker: 103.170.122.68  (350 attempts)  [abuse 100%, 1523 reports, NL]
+```
+
+It is opt-in and one-time (not usable with `--follow`). To use it you need:
+
+- **`jq`** installed, to parse AbuseIPDB's JSON (`apt install jq`).
+- **An API key** in the `ABUSEIPDB_API_KEY` environment variable. Get a free key at
+  abuseipdb.com; the free tier allows 1000 checks/day, and `--enrich` only looks up the
+  flagged IPs, so a normal run is well within it. The key is read only from the
+  environment, never a flag or a file, so it is never committed.
+
+```bash
+export ABUSEIPDB_API_KEY=your_key_here
+./portvakten.sh -f /var/log/auth.log -t 5 -p --stats --enrich
+```
+
+**Privacy note:** enrichment sends each flagged IP to AbuseIPDB over the network. That is
+the point of the lookup, but it does mean the attacker IPs leave the machine; the default
+(offline) behaviour is unchanged when `--enrich` is not given. A lookup that fails (no
+network, rate limit, bad key) is shown as `[abuse: lookup failed]` and leaves the rest of
+the run intact.
 
 ## Example run
 

@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.8.0"
+VERSION="1.9.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -18,6 +18,7 @@ SKIP_PRIVATE=0                # Drop private/LAN source IPs (our own traffic); e
 SKIP_PREFIX=""                # Drop source IPs inside this IPv4/IPv6 CIDR; set with --skip-prefix <cidr>
 SKIP_PREFIX_SET=0             # Whether --skip-prefix was given, so an empty value is an error, not "unset"
 FORMAT="text"                 # Output format: text (default), csv, tsv or json; set with --format
+ENRICH=0                      # Look up flagged IPs on AbuseIPDB; enable with --enrich (one-time, needs a key)
 
 # --- Help text ---
 show_help() {
@@ -44,6 +45,11 @@ Options:
                             (ip, attempts, failed, invalid, preauth, flagged) to
                             stdout with no banner, for export into a spreadsheet,
                             SIEM or map. One-time only (not with --follow).
+      --enrich              Look up each flagged IP on AbuseIPDB and add its abuse
+                            score, report count and country to the report and the
+                            json/csv/tsv export. One-time only. Needs jq and an API
+                            key in the ABUSEIPDB_API_KEY environment variable; the
+                            flagged IPs are sent to AbuseIPDB for the lookup.
   -v, --version             Show version and exit
   -h, --help                Show this help text and exit
 
@@ -59,6 +65,7 @@ Examples:
   ./portvakten.sh -f /var/log/auth.log -t 5 --skip-prefix 2001:db8:abcd:1234::/64
   ./portvakten.sh -f /var/log/auth.log -t 5 --format csv > attackers.csv
   ./portvakten.sh -f /var/log/auth.log -t 5 --format json > attackers.json
+  ABUSEIPDB_API_KEY=... ./portvakten.sh -f /var/log/auth.log -t 5 -p --stats --enrich
 HELP
 }
 
@@ -99,6 +106,7 @@ while [[ $# -gt 0 ]]; do
             fi
             FORMAT="$2"; shift 2
             ;;
+        --enrich)             ENRICH=1; shift ;;
         -v|--version)         echo "Portvakten $VERSION"; exit 0 ;;
         -h|--help)        show_help; exit 0 ;;
         *)
@@ -151,6 +159,31 @@ esac
 if [ "$FORMAT" != "text" ] && [ "$FOLLOW" -eq 1 ]; then
     echo "[ERROR] --format $FORMAT cannot be combined with --follow (export is one-time)." >&2
     exit 1
+fi
+
+# --enrich looks up the final flagged set after the analysis, so it is one-time, and
+# it needs jq (to parse AbuseIPDB's JSON) plus, on the real network path, curl and an
+# API key. PV_ABUSE_FETCH overrides the network call (used by the tests) and then no
+# curl or key is needed. The key comes only from the environment, never a flag or file.
+if [ "$ENRICH" -eq 1 ]; then
+    if [ "$FOLLOW" -eq 1 ]; then
+        echo "[ERROR] --enrich cannot be combined with --follow (enrichment is one-time)." >&2
+        exit 1
+    fi
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "[ERROR] --enrich requires jq to parse AbuseIPDB responses (install: apt install jq)." >&2
+        exit 1
+    fi
+    if [ -z "${PV_ABUSE_FETCH:-}" ]; then
+        if ! command -v curl >/dev/null 2>&1; then
+            echo "[ERROR] --enrich requires curl for AbuseIPDB lookups." >&2
+            exit 1
+        fi
+        if [ -z "${ABUSEIPDB_API_KEY:-}" ]; then
+            echo "[ERROR] --enrich needs an AbuseIPDB API key in the ABUSEIPDB_API_KEY environment variable." >&2
+            exit 1
+        fi
+    fi
 fi
 
 # --- Analysis engine (single pass in awk) ---
@@ -414,6 +447,29 @@ BEGIN {
     # json_escape needs each byte's numeric value to escape C0 control characters.
     # Under LC_ALL=C, sprintf("%c", n) is the single byte n, so this maps byte->value.
     if (fmt == "json") for (oi = 1; oi <= 255; oi++) ord[sprintf("%c", oi)] = oi
+    # --enrich: the shell looked up each flagged IP on AbuseIPDB and wrote a
+    # tab-separated "ip<TAB>score<TAB>reports<TAB>country" table; read it here. A
+    # score of "?" marks a lookup that failed (shown as unknown, null in json).
+    if (enrich && repfile != "") {
+        while ((getline rl < repfile) > 0) {
+            if (split(rl, rp, "\t") >= 4) {
+                rep_has[rp[1]] = 1
+                rep_score[rp[1]] = rp[2]
+                rep_reports[rp[1]] = rp[3]
+                rep_country[rp[1]] = rp[4]
+            }
+        }
+        close(repfile)
+    }
+}
+
+# The AbuseIPDB annotation for a flagged IP in the text report, or "" when enrichment
+# is off or the IP was not looked up.
+function rep_suffix(ip) {
+    if (!enrich || !(ip in rep_has)) return ""
+    if (rep_score[ip] == "?") return "  [abuse: lookup failed]"
+    return sprintf("  [abuse %s%%, %s reports, %s]", rep_score[ip], rep_reports[ip],
+                   (rep_country[ip] == "" ? "??" : rep_country[ip]))
 }
 
 {
@@ -497,6 +553,22 @@ function rank_flagged(    ip, i, j, max, t) {
 function uniq_count(    ip, c) { c = 0; for (ip in counts) c++; return c }
 function over_count(    ip, c) { c = 0; for (ip in counts) if (counts[ip] > threshold) c++; return c }
 
+# AbuseIPDB fields for one IP as a JSON fragment (leading comma) or csv/tsv cells
+# (leading sep); "" when enrichment is off. A not-looked-up or failed IP is null/blank.
+function rep_json(ip) {
+    if (!enrich) return ""
+    if ((ip in rep_has) && rep_score[ip] != "?")
+        return sprintf(", \"abuse_score\": %d, \"abuse_reports\": %d, \"abuse_country\": %s",
+                       rep_score[ip], rep_reports[ip],
+                       (rep_country[ip] == "" ? "null" : "\"" json_escape(rep_country[ip]) "\""))
+    return ", \"abuse_score\": null, \"abuse_reports\": null, \"abuse_country\": null"
+}
+function rep_cells(ip, sep,    sc, rc, cc) {
+    if (!enrich) return ""
+    if ((ip in rep_has) && rep_score[ip] != "?") { sc = rep_score[ip]; rc = rep_reports[ip]; cc = rep_country[ip] }
+    return sep sc sep rc sep cc
+}
+
 # Escape a string for embedding in a JSON double-quoted value, per RFC 8259: the two
 # mandatory escapes (\ and "), the short escapes for the common control characters, and
 # \u00xx for every other C0 control byte (0x00-0x1F), which JSON forbids raw. Source IPs
@@ -536,20 +608,21 @@ function emit_structured(    ip, sep, flg, first) {
         printf "  \"sources\": ["
         first = 1
         for (ip in counts) {
-            printf "%s\n    {\"ip\": \"%s\", \"attempts\": %d, \"failed\": %d, \"invalid\": %d, \"preauth\": %d, \"flagged\": %s}", \
+            printf "%s\n    {\"ip\": \"%s\", \"attempts\": %d, \"failed\": %d, \"invalid\": %d, \"preauth\": %d, \"flagged\": %s%s}", \
                    (first ? "" : ","), json_escape(ip), counts[ip], ipf[ip] + 0, ipi[ip] + 0, ipp[ip] + 0, \
-                   (counts[ip] > threshold ? "true" : "false")
+                   (counts[ip] > threshold ? "true" : "false"), rep_json(ip)
             first = 0
         }
         printf "%s]\n}\n", (first ? "" : "\n  ")
         return
     }
-    # csv or tsv: one record per line, a header first.
+    # csv or tsv: one record per line, a header first. --enrich adds three columns.
     sep = (fmt == "tsv") ? "\t" : ","
-    printf "ip%sattempts%sfailed%sinvalid%spreauth%sflagged\n", sep, sep, sep, sep, sep
+    printf "ip%sattempts%sfailed%sinvalid%spreauth%sflagged%s\n", sep, sep, sep, sep, sep, \
+           (enrich ? sep "abuse_score" sep "abuse_reports" sep "abuse_country" : "")
     for (ip in counts) {
         flg = (counts[ip] > threshold) ? "true" : "false"
-        printf "%s%s%d%s%d%s%d%s%d%s%s\n", ip, sep, counts[ip], sep, ipf[ip] + 0, sep, ipi[ip] + 0, sep, ipp[ip] + 0, sep, flg
+        printf "%s%s%d%s%d%s%d%s%d%s%s%s\n", ip, sep, counts[ip], sep, ipf[ip] + 0, sep, ipi[ip] + 0, sep, ipp[ip] + 0, sep, flg, rep_cells(ip, sep)
     }
 }
 
@@ -563,7 +636,7 @@ END {
         print "[*] Suspected attackers (over threshold):"
         if (n == 0) print "    (none)"
         else for (i = 1; i <= n; i++)
-            printf "[!] %s  (%d attempts)\n", fip[i], counts[fip[i]]
+            printf "[!] %s  (%d attempts)%s\n", fip[i], counts[fip[i]], rep_suffix(fip[i])
 
         uniq = 0
         for (ip in counts) uniq++
@@ -600,7 +673,7 @@ END {
         # One-time default: just the flagged IPs, most frequent first.
         n = rank_flagged()
         for (i = 1; i <= n; i++)
-            printf "[!] Suspected attacker: %s  (%d attempts)\n", fip[i], counts[fip[i]]
+            printf "[!] Suspected attacker: %s  (%d attempts)%s\n", fip[i], counts[fip[i]], rep_suffix(fip[i])
     }
 }
 AWK
@@ -682,6 +755,62 @@ if [ "$FOLLOW" -eq 1 ]; then
     wait "$AWK_PID"
     cleanup
 else
+    # --- AbuseIPDB enrichment (optional, one-time) ---
+    # Look up each flagged IP and build a reputation table (ip, score, reports,
+    # country) for awk to fold into the report and the export. The network call is
+    # isolated in abuse_lookup and overridable via PV_ABUSE_FETCH, so the tests run
+    # offline; one IP's lookup failing is marked unknown and never aborts the run.
+    REPFILE=""
+    FLAGCSV=""
+    if [ "$ENRICH" -eq 1 ]; then
+        REPFILE=$(mktemp "${TMPDIR:-/tmp}/portvakten-rep.XXXXXX") || {
+            echo "[ERROR] Could not create a temporary file for enrichment." >&2
+            exit 1
+        }
+        FLAGCSV=$(mktemp "${TMPDIR:-/tmp}/portvakten-flag.XXXXXX") || {
+            echo "[ERROR] Could not create a temporary file for enrichment." >&2
+            rm -f "$REPFILE"
+            exit 1
+        }
+        trap 'rm -f "$REPFILE" "$FLAGCSV"' EXIT
+
+        abuse_lookup() {   # $1=ip; prints "ip<TAB>score<TAB>reports<TAB>country", score=? on failure
+            local ip="$1" json score reports country
+            if [ -n "${PV_ABUSE_FETCH:-}" ]; then
+                json=$("$PV_ABUSE_FETCH" "$ip" 2>/dev/null) || { printf '%s\t?\t?\t\n' "$ip"; return; }
+            else
+                json=$(curl -s --max-time 10 -G "https://api.abuseipdb.com/api/v2/check" \
+                    --data-urlencode "ipAddress=$ip" -d maxAgeInDays=90 \
+                    -H "Key: $ABUSEIPDB_API_KEY" -H "Accept: application/json" 2>/dev/null) \
+                    || { printf '%s\t?\t?\t\n' "$ip"; return; }
+            fi
+            [ -n "$json" ] || { printf '%s\t?\t?\t\n' "$ip"; return; }
+            score=$(printf '%s' "$json"   | jq -r '.data.abuseConfidenceScore // empty' 2>/dev/null)
+            reports=$(printf '%s' "$json" | jq -r '.data.totalReports // empty'        2>/dev/null)
+            country=$(printf '%s' "$json" | jq -r '.data.countryCode // empty'         2>/dev/null)
+            # Validate so only clean integers / a 2-letter code reach awk; anything
+            # else is a failed lookup, marked unknown rather than trusted.
+            case "$score"   in ''|*[!0-9]*) printf '%s\t?\t?\t\n' "$ip"; return ;; esac
+            case "$reports" in ''|*[!0-9]*) printf '%s\t?\t?\t\n' "$ip"; return ;; esac
+            case "$country" in [A-Za-z][A-Za-z]) ;; *) country='' ;; esac
+            printf '%s\t%s\t%s\t%s\n' "$ip" "$score" "$reports" "$country"
+        }
+
+        # Discovery pass: run the analysis once to a csv temp file to find the flagged
+        # IPs. This awk is GUARDED: if it fails we exit 1 with [ERROR] rather than
+        # silently running the enrichment over an empty set and exiting 0 with the
+        # reputation fields all null (which would read as "looked up, no data"). The
+        # render pass below is guarded the same way.
+        if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=csv "$AWK_ENGINE" "$LOGFILE" > "$FLAGCSV"; then
+            echo "[ERROR] Analysis failed while selecting flagged IPs for enrichment." >&2
+            exit 1
+        fi
+        # Look up each flagged IP (csv flagged column == true) from that verified output.
+        while IFS= read -r ip; do
+            [ -n "$ip" ] && abuse_lookup "$ip" >> "$REPFILE"
+        done < <(awk -F, 'NR>1 && $NF=="true" { print $1 }' "$FLAGCSV")
+    fi
+
     # One-time mode (default): scan the whole file and report IPs over the
     # threshold. LC_ALL=C keeps parsing byte-oriented (see the follow branch).
     # PV_LOGFILE reaches awk via the environment (ENVIRON) so an odd character in the
@@ -690,7 +819,7 @@ else
     # [ERROR], never a silent exit 0 with empty or partial output. This matters most for
     # the structured exports, whose advertised use is redirecting stdout into a file or
     # a SIEM, where an empty file with success would look like a clean "0 attackers".
-    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" "$AWK_ENGINE" "$LOGFILE"; then
+    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" -v enrich="$ENRICH" -v repfile="$REPFILE" "$AWK_ENGINE" "$LOGFILE"; then
         echo "[ERROR] Analysis failed while processing $LOGFILE." >&2
         exit 1
     fi

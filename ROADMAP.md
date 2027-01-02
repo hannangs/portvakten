@@ -58,6 +58,12 @@ detector already counts it, and is never stored or printed.
   `--skip-prefix` still shape what is exported. XLSX is deferred (it needs a library, not
   pure Bash); a one-line `--format csv | ...` into a converter covers it in the meantime.
 
+- ~~**AbuseIPDB enrichment**~~ (done): `--enrich` looks up each flagged IP on AbuseIPDB
+  and adds its abuse score, report count and country to the report and the export.
+  Opt-in and one-time; needs `jq` and an `ABUSEIPDB_API_KEY` env var. The network call
+  sits behind a `PV_ABUSE_FETCH` hook so the tests run offline. GeoIP/country breakdown
+  is the natural next piece and can reuse this plumbing.
+
 Build the attack-type breakdown first (local, demoable immediately); pair the country
 breakdown with the honeypot, when there is real data to point it at.
 

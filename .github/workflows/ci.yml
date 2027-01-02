@@ -55,5 +55,8 @@ jobs:
       - name: Structured export tests
         run: bash tests/export-test.sh
 
+      - name: AbuseIPDB enrichment tests (offline, stubbed)
+        run: bash tests/enrich-test.sh
+
       - name: Stress test (exact counts and injection)
         run: bash tests/stress-test.sh --sizes "3000 6000"
