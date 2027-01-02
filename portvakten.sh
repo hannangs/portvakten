@@ -690,8 +690,12 @@ END {
             rank_countries()
             print ""
             print "[*] Flagged by country:"
-            for (i = 1; i <= nc_total; i++)
-                printf "    %s: %d attempts from %d IP%s\n", cc_list[i], cc_att[cc_list[i]], cc_ips[cc_list[i]], (cc_ips[cc_list[i]] == 1 ? "" : "s")
+            if (nc_total == 0) {
+                print "    (none)"
+            } else {
+                for (i = 1; i <= nc_total; i++)
+                    printf "    %s: %d attempts from %d IP%s\n", cc_list[i], cc_att[cc_list[i]], cc_ips[cc_list[i]], (cc_ips[cc_list[i]] == 1 ? "" : "s")
+            }
         }
 
         print ""
