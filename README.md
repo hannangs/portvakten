@@ -14,9 +14,34 @@ suspected attackers. Maps to MITRE ATT&CK T1110 (Brute Force).
 
 ## Flowchart
 
-![Flowchart of Portvakten's logic](Flowchart.png)
+```mermaid
+flowchart TD
+    A["Read log (whole file, or tail -F with --follow)"] --> B{"sshd auth line?"}
+    B -->|no| X["skip line"]
+    B -->|yes| C{"successful login?"}
+    C -->|yes| X
+    C -->|no| D["Classify: Failed password / Invalid user / preauth (with -p)"]
+    D --> E["Extract source IP from the 'from IP port' field<br/>(log-injection guard; validate IPv4 / IPv6)"]
+    E --> F{"private range or --skip-prefix match?"}
+    F -->|yes| X
+    F -->|no| G["Count attempts per IP"]
+    G --> H{"over threshold?"}
+    H -->|no| K["counted, not flagged"]
+    H -->|yes| I["Flag as suspected attacker"]
+    I --> O["Report: flagged list, --stats, or --format csv/tsv/json"]
+    O --> P["Optional --enrich: AbuseIPDB score, reports,<br/>country + country breakdown"]
+    O --> N["Detection and visibility only: no blocking<br/>(pair with fail2ban for prevention)"]
 
-Blue = core function, yellow = extension (automatic blocking).
+    classDef core fill:#cfe3ff,stroke:#3b6fb0,color:#08203a;
+    classDef opt fill:#fff2cc,stroke:#b38f00,color:#3a2f00;
+    classDef note fill:#eeeeee,stroke:#999999,color:#333333;
+    class A,B,C,D,E,F,G,H,I,K,O core;
+    class P opt;
+    class N note;
+```
+
+Blue is the core detection path, yellow is the optional AbuseIPDB enrichment.
+Portvakten detects and reports; it does not block the attack (that is fail2ban's job).
 
 ## System requirements, installation and usage
 
@@ -209,31 +234,28 @@ attacker using another IP as the username).
 
 ## Testing
 
-Run the stress-test harness to generate a large synthetic auth log (50,000 lines
-by default, using documentation IP ranges only), measure the run time, and verify
-that every attacker IP is flagged with its exact per-IP attempt count while normal
-IPs and the injected fake IP are not:
+The test suites live in `tests/` and all run on every pull request via CI
+(`.github/workflows/ci.yml`), alongside `shellcheck`. They use RFC 5737 / RFC 3849
+documentation IP ranges only, never real addresses, and clean up their temp files:
+
+- `event-matching-test.sh`: event selection, successful-login exclusion, and the log-injection guard.
+- `stats-test.sh`: the `--stats` report (totals, attack types, top usernames) and `--skip-private`.
+- `ipv6-test.sh`: IPv6 detection, validation, and filtering.
+- `skip-prefix-test.sh`: `--skip-prefix` CIDR matching for both families.
+- `export-test.sh`: the `--format csv/tsv/json` export.
+- `enrich-test.sh`: `--enrich` (AbuseIPDB) and the country breakdown, via an offline stub (needs `jq`; no network or API key).
+- `stress-test.sh`: a large synthetic log (50,000 lines by default), timing each run and checking every attacker IP is flagged with its exact count while normal and injected IPs are not.
 
 ```bash
+bash tests/event-matching-test.sh
+bash tests/stats-test.sh
+bash tests/ipv6-test.sh
+bash tests/skip-prefix-test.sh
+bash tests/export-test.sh
+bash tests/enrich-test.sh
 ./tests/stress-test.sh
 ```
 
-Optional: `./tests/stress-test.sh -n 100000 -t 5` (or set `STRESS_LINES` and `STRESS_THRESHOLD`).
-
-To run the full generate + detect + assert cycle at several sizes in one run and
-print a size -> run time summary table, use `--sizes` with a space-separated list
-(overrides `-n` / `STRESS_LINES`); every size must meet the minimum for the
-threshold):
-
-```bash
-./tests/stress-test.sh --sizes "10000 100000"
-```
-
-For event matching, successful-login exclusion, and log-injection regression
-checks (RFC 5737 IPs only):
-
-```bash
-./tests/event-matching-test.sh
-```
-
-The harness cleans up its temporary files afterwards.
+The stress test also takes a size: `./tests/stress-test.sh -n 100000 -t 5` (or
+`STRESS_LINES` / `STRESS_THRESHOLD`), and `--sizes "10000 100000"` runs the full
+generate, detect and assert cycle at several sizes with a size to run-time summary.

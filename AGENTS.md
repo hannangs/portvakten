@@ -13,8 +13,7 @@ counts failed SSH logins per IP, and flags IP addresses that exceed a threshold.
 |---|---|
 | `portvakten.sh` | Main script: argument parsing, validation, log analysis |
 | `test-auth.log` | Sample log for testing (safe, documentation IP ranges) |
-| `README.md` | Human documentation: purpose, flowchart, usage, flags |
-| `flowchart.png` | Diagram of the script's logic |
+| `README.md` | Human documentation: purpose, inline flowchart, usage, flags |
 | `.gitignore` | Excludes secrets (`.env`, `*.key`) and output files (`*.csv`) |
 
 ## Code standard

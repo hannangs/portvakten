@@ -10,16 +10,16 @@ it for real as a monitoring layer on top of the actual controls (key-only SSH, p
 a strong master password). The roadmap is aimed at making it reliable and informative
 enough to trust in production.
 
-## Phase 1: Foundation, single-pass parser
+## Phase 1: Foundation, single-pass parser (done)
 
-Rewrite `extract_ip` and `is_ssh_auth_event` as a single pass (awk, or pure bash with
-no per-line subprocess).
+Done: `extract_ip` and `is_ssh_auth_event` are a single awk pass, with no per-line
+subprocess.
 
-- Removes the roughly 30% per-line performance cost of the current approach.
-- Consolidates all log-injection and classification logic in one place.
-- Exposes the line's timestamp, which Phase 2 depends on.
+- Removed the roughly 30% per-line performance cost of the old approach.
+- Consolidated all log-injection and classification logic in one place.
+- Exposes the line's data in one pass, which the later phases build on.
 
-Everything else builds on this, so it comes first.
+Everything else builds on this, so it came first.
 
 ## Phase 2: Smarter detection (needs Phase 1)
 
@@ -36,7 +36,7 @@ Summarise the traffic Portvakten already sees. Every count here is an aggregate,
 is not personal data under GDPR: the IP is read in memory only, the same way the
 detector already counts it, and is never stored or printed.
 
-- **Attack-type breakdown**: group attempts by what sshd actually reported, for example
+- ~~**Attack-type breakdown**~~ (done, in `--stats`): group attempts by what sshd actually reported, for example
   password failures against existing users, invalid-user attempts (username
   enumeration), and `[preauth]` disconnects (pre-auth scanning). This maps onto MITRE
   T1110 (Brute Force) and needs no new data or dependency, so it is the first piece to
@@ -64,12 +64,12 @@ detector already counts it, and is never stored or printed.
   sits behind a `PV_ABUSE_FETCH` hook so the tests run offline. GeoIP/country breakdown
   is the natural next piece and can reuse this plumbing.
 
-Build the attack-type breakdown first (local, demoable immediately); pair the country
-breakdown with the honeypot, when there is real data to point it at.
+The attack-type breakdown and the enrichment-based country breakdown are done; a fully
+offline GeoIP country lookup (above) is the remaining Phase 3 item.
 
 ## Phase 4: Enrichment and reach
 
-- **AbuseIPDB reputation** (#4): enrich flagged IPs with an external reputation lookup.
+- ~~**AbuseIPDB reputation**~~ (#4, done): `--enrich` looks up flagged IPs on AbuseIPDB (see Phase 3).
 - ~~**IPv6 support**~~ (done): both IPv4 and IPv6 sources are detected, filtered by
   `--skip-private` (link-local, unique-local, loopback), and counted in the stats.
 - ~~**`--skip-prefix <cidr>` own-network filter**~~ (done): drop sources inside an
@@ -84,8 +84,8 @@ breakdown with the honeypot, when there is real data to point it at.
 - **Alerting / notifications**: turn a detection into something you actually find out
   about, by email, a push (for example ntfy), or writing to syslog so existing monitoring
   picks it up. Today it only prints to the terminal.
-- A **GitHub Actions CI pipeline** running the security checks (shellcheck and the test
-  suites) on every pull request.
+- ~~**GitHub Actions CI pipeline**~~ (done): shellcheck and all the test suites run on
+  every pull request.
 
 ## Cross-cutting (ongoing)
 
