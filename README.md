@@ -111,7 +111,7 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 |---|---|---|---|
 | `-f` | `--file` | Log file to analyse | `/var/log/auth.log` |
 | `-t` | `--threshold` | Matched auth-event lines before an alert | `5` |
-| | `--window <minutes>` | Flag an IP for more than `--threshold` events within a sliding window of this many minutes, instead of cumulatively (needs ISO 8601 timestamps) | off |
+| | `--window <minutes>` | Flag an IP for more than `--threshold` events within a sliding window of this many minutes, instead of cumulatively (reads ISO 8601 or traditional syslog timestamps) | off |
 | `-w` | `--follow` | Watch the log in real time with tail -F; Ctrl+C to stop | off |
 | `-p` | `--include-preauth` | Also count `[preauth]` disconnect lines (noisy) | off |
 | `-s` | `--stats` | Print a statistics summary instead of the alert list (one-time mode) | off |
@@ -138,10 +138,17 @@ that would eventually cross a cumulative count.
 ./portvakten.sh -f /var/log/auth.log -t 5 --window 10
 ```
 
-It needs well-formed ISO 8601 timestamps in the log (`2027-01-02T10:00:01+01:00`), which
-is what modern rsyslog writes; the timestamp's shape is validated, not its calendar values,
-so a well-formed but nonsensical date (say, month 99) is taken at face value, and a line
-whose timestamp cannot be parsed at all is still counted but is skipped for windowing. It
+It reads the timestamp at the start of each line and understands both styles sshd logs
+appear with: ISO 8601 (`2027-01-02T10:00:01+01:00`), which modern rsyslog writes, and
+traditional BSD syslog (`Jan  2 10:00:01`), still the default on many systems. The style is
+detected per line, so a log in either format (but not a log that mixes them) works without
+a flag. The traditional style carries no year, so Portvakten assumes the host's current
+year, reading a date more than a day in the future as the previous year's (which keeps a
+log that spans New Year in order); it carries no timezone either, so its times are read as
+the local wall clock, which is fine because the window only measures spans between them. For
+ISO the timestamp's shape is validated, not its calendar values, so a well-formed but
+nonsensical date (say, month 99) is taken at face value, and a line whose timestamp cannot
+be parsed at all is still counted but is skipped for windowing. It
 works in every mode (`--stats`, `--format`, `--enrich`, and `--follow`), and in `--follow`
 it also keeps memory flat by ageing out IPs with no recent activity, so an IP that falls
 quiet for longer than the window and then bursts again is alerted again. The window assumes
@@ -267,6 +274,8 @@ documentation IP ranges only, never real addresses, and clean up their temp file
 - `skip-prefix-test.sh`: `--skip-prefix` CIDR matching for both families.
 - `export-test.sh`: the `--format csv/tsv/json` export.
 - `enrich-test.sh`: `--enrich` (AbuseIPDB) and the country breakdown, via an offline stub (needs `jq`; no network or API key).
+- `window-test.sh`: `--window` sliding-window detection with ISO 8601 timestamps (window vs cumulative, the exact edge, un-parseable stamps, validation).
+- `syslog-test.sh`: traditional BSD syslog timestamp parsing under `--window` (auto-detection, the New Year rollover, padded days), with a mutant check for teeth.
 - `stress-test.sh`: a large synthetic log (50,000 lines by default), timing each run and checking every attacker IP is flagged with its exact count while normal and injected IPs are not.
 
 ```bash
@@ -276,6 +285,8 @@ bash tests/ipv6-test.sh
 bash tests/skip-prefix-test.sh
 bash tests/export-test.sh
 bash tests/enrich-test.sh
+bash tests/window-test.sh
+bash tests/syslog-test.sh
 ./tests/stress-test.sh
 ```
 
