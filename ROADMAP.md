@@ -23,12 +23,14 @@ Everything else builds on this, so it came first.
 
 ## Phase 2: Smarter detection (needs Phase 1)
 
-- **Time-windowed thresholds** (#15): count failures per IP within a sliding window
-  (N failures in M minutes), fail2ban style, instead of counting cumulatively.
-- **Bounded memory** (#16): age out stale per-IP state so a long `--follow` run keeps
-  a flat memory footprint.
+- ~~**Time-windowed thresholds**~~ (#15, done): `--window <minutes>` flags an IP for more
+  than `--threshold` events within a sliding window, instead of cumulatively, using a
+  per-IP ring of the last `threshold+1` event timestamps. Parses ISO 8601 timestamps with
+  a mawk-safe epoch calculation (no `mktime`).
+- ~~**Bounded memory**~~ (#16, done): with `--window` in `--follow`, stale per-IP state is
+  aged out so a long run keeps a flat memory footprint.
 
-These two pair naturally (both need the timestamp), so build them together.
+Both are done, built together as the roadmap planned (both needed the timestamp).
 
 ## Phase 3: Traffic statistics and visibility
 

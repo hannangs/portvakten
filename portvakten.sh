@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.10.0"
+VERSION="1.11.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -19,6 +19,8 @@ SKIP_PREFIX=""                # Drop source IPs inside this IPv4/IPv6 CIDR; set 
 SKIP_PREFIX_SET=0             # Whether --skip-prefix was given, so an empty value is an error, not "unset"
 FORMAT="text"                 # Output format: text (default), csv, tsv or json; set with --format
 ENRICH=0                      # Look up flagged IPs on AbuseIPDB; enable with --enrich (one-time, needs a key)
+WINDOW=0                      # Sliding-window minutes for detection; 0 = cumulative; set with --window <minutes>
+WINDOW_SET=0                  # Whether --window was given, so an explicit 0 is an error, not "unset"
 
 # --- Help text ---
 show_help() {
@@ -30,6 +32,9 @@ Usage: ./portvakten.sh [OPTIONS]
 Options:
   -f, --file <path>         Log file to analyse (default: /var/log/auth.log)
   -t, --threshold <count>   Matched auth-event lines before an alert (default: 5)
+      --window <minutes>    Flag an IP for more than <threshold> events within this many
+                            minutes (sliding window), instead of counting cumulatively.
+                            Needs ISO 8601 timestamps in the log. Off by default.
   -w, --follow              Watch the log in real time (tail -F); exit with Ctrl+C
   -p, --include-preauth     Also count [preauth] disconnect lines (noisy; default: off)
   -s, --stats               Print a full report (one-time mode only): the flagged
@@ -108,6 +113,13 @@ while [[ $# -gt 0 ]]; do
             FORMAT="$2"; shift 2
             ;;
         --enrich)             ENRICH=1; shift ;;
+        --window)
+            if [ $# -lt 2 ]; then
+                echo "[ERROR] Option $1 requires a value." >&2
+                exit 1
+            fi
+            WINDOW="$2"; WINDOW_SET=1; shift 2
+            ;;
         -v|--version)         echo "Portvakten $VERSION"; exit 0 ;;
         -h|--help)        show_help; exit 0 ;;
         *)
@@ -136,6 +148,14 @@ fi
 # the numeric comparison in the analysis engine breaks.
 if ! [[ "$THRESHOLD" =~ ^[1-9][0-9]{0,8}$ ]]; then
     echo "[ERROR] Threshold must be a positive integer between 1 and 999999999: $THRESHOLD" >&2
+    exit 1
+fi
+
+# --window, when given, must be a positive integer number of minutes. An explicit 0 (or
+# anything non-numeric) is an error; omit --window entirely for cumulative counting.
+# WINDOW_SET, not a "$WINDOW" != 0 test, gates this so "--window 0" cannot slip through.
+if [ "$WINDOW_SET" -eq 1 ] && ! [[ "$WINDOW" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "[ERROR] --window must be a positive integer number of minutes (omit it for cumulative): $WINDOW" >&2
     exit 1
 fi
 
@@ -445,6 +465,8 @@ BEGIN {
     # the global aggregates (needed by --stats and by every structured export).
     structured = (fmt == "csv" || fmt == "tsv" || fmt == "json")
     agg = (stats || structured)
+    # --window <minutes>: flag an IP for more than `threshold` events within win_secs.
+    win_secs = window * 60
     # json_escape needs each byte's numeric value to escape C0 control characters.
     # Under LC_ALL=C, sprintf("%c", n) is the single byte n, so this maps byte->value.
     if (fmt == "json") for (oi = 1; oi <= 255; oi++) ord[sprintf("%c", oi)] = oi
@@ -461,6 +483,72 @@ BEGIN {
             }
         }
         close(repfile)
+    }
+}
+
+# --- Time-windowed detection (--window) ---
+# Days since 1970-01-01 for a proleptic-Gregorian date (Howard Hinnant's algorithm),
+# integer-only so it behaves identically on gawk and mawk (no mktime/strftime needed).
+function days_from_civil(y, m, d,    era, yoe, doy, doe) {
+    if (m <= 2) y -= 1
+    era = int((y >= 0 ? y : y - 399) / 400)
+    yoe = y - era * 400
+    doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+    doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+    return era * 146097 + doe - 719468
+}
+# Parse an ISO 8601 / RFC 3339 timestamp (the leading field of a syslog line) to epoch
+# seconds, or -1 if it does not match. Handles a trailing Z or +/-HH:MM offset and an
+# optional fractional second. Only the date and time down to the second are used.
+function parse_iso8601(s,    y, mo, d, hh, mi, ss, rest, sign, oh, om, off) {
+    if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)
+        return -1
+    y  = substr(s, 1, 4)  + 0
+    mo = substr(s, 6, 2)  + 0
+    d  = substr(s, 9, 2)  + 0
+    hh = substr(s, 12, 2) + 0
+    mi = substr(s, 15, 2) + 0
+    ss = substr(s, 18, 2) + 0
+    rest = substr(s, 20)
+    sub(/^\.[0-9]+/, "", rest)   # drop any fractional seconds
+    off = 0
+    if (rest ~ /^[+-][0-9][0-9]:?[0-9][0-9]/) {
+        sign = (substr(rest, 1, 1) == "-") ? -1 : 1
+        oh = substr(rest, 2, 2) + 0
+        om = substr(rest, (substr(rest, 4, 1) == ":") ? 5 : 4, 2) + 0
+        off = sign * (oh * 3600 + om * 60)
+    }
+    return days_from_civil(y, mo, d) * 86400 + hh * 3600 + mi * 60 + ss - off
+}
+# Record an event for windowed detection: push its timestamp into the IP's ring of the
+# last (threshold+1) timestamps, and latch wflagged[ip] when that many events fall inside
+# the window. O(1) per event, at most (threshold+1) timestamps per IP. Assumes the log is
+# in chronological order (auth.log and --follow both are).
+function window_mark(ip, t,    w, oldest) {
+    w = threshold + 1
+    tbuf[ip, wn[ip] % w] = t
+    wn[ip]++
+    wlast[ip] = t
+    if (wn[ip] >= w) {
+        oldest = tbuf[ip, wn[ip] % w]
+        if (t - oldest <= win_secs) wflagged[ip] = 1
+    }
+}
+# Whether an IP counts as flagged: by the window when --window is set, else cumulatively.
+function is_flagged(ip) {
+    return (window > 0) ? (ip in wflagged) : (counts[ip] > threshold)
+}
+# --follow bounded memory: drop IPs with no event in the last window so a long run stays
+# flat. Collect stale keys first, then delete, to avoid mutating the array while iterating.
+function window_sweep(now,    ip, k, w, stale, ns, i) {
+    w = threshold + 1
+    ns = 0
+    for (ip in wlast) if (now - wlast[ip] > win_secs) stale[++ns] = ip
+    for (i = 1; i <= ns; i++) {
+        ip = stale[i]
+        for (k = 0; k < w; k++) delete tbuf[ip, k]
+        delete wlast[ip]; delete wn[ip]; delete wflagged[ip]
+        delete counts[ip]; delete alerted[ip]
     }
 }
 
@@ -507,6 +595,16 @@ function rep_suffix(ip) {
 
     counts[ip]++
 
+    # --window: record the event time for sliding-window detection. A line whose
+    # timestamp we cannot parse still counts cumulatively but is skipped for windowing.
+    if (window > 0) {
+        evts = parse_iso8601($1)
+        if (evts >= 0) {
+            window_mark(ip, evts)
+            now_t = evts
+        }
+    }
+
     # Aggregates: --stats and the structured exports both need the global totals and
     # the attack-type breakdown; the structured exports also keep per-IP type counts.
     if (agg) {
@@ -527,11 +625,19 @@ function rep_suffix(ip) {
         if (u != "") users[u]++
     }
 
-    # --follow: alert once per IP, the moment it crosses the threshold.
-    if (follow && counts[ip] > threshold && !(ip in alerted)) {
+    # --follow: alert once per IP, the moment it crosses the threshold (cumulatively, or
+    # within the window when --window is set).
+    if (follow && is_flagged(ip) && !(ip in alerted)) {
         printf "[!] Suspected attacker: %s  (%d attempts)\n", ip, counts[ip]
         fflush()
         alerted[ip] = 1
+    }
+
+    # --follow + --window: bounded memory. Every so often, drop IPs with no event in the
+    # last window so a long run stays flat. One-time mode ends, so it needs no sweep.
+    if (follow && window > 0) {
+        nev++
+        if (nev % 1000 == 0) window_sweep(now_t)
     }
 }
 
@@ -539,7 +645,7 @@ function rep_suffix(ip) {
 # broken by IP so the output is stable run to run. Returns the count.
 function rank_flagged(    ip, i, j, max, t) {
     nf = 0
-    for (ip in counts) if (counts[ip] > threshold) fip[++nf] = ip
+    for (ip in counts) if (is_flagged(ip)) fip[++nf] = ip
     for (i = 1; i <= nf; i++) {
         max = i
         for (j = i + 1; j <= nf; j++)
@@ -552,7 +658,7 @@ function rank_flagged(    ip, i, j, max, t) {
 
 # Count unique source IPs, and those over the threshold (for the json summary).
 function uniq_count(    ip, c) { c = 0; for (ip in counts) c++; return c }
-function over_count(    ip, c) { c = 0; for (ip in counts) if (counts[ip] > threshold) c++; return c }
+function over_count(    ip, c) { c = 0; for (ip in counts) if (is_flagged(ip)) c++; return c }
 
 # AbuseIPDB fields for one IP as a JSON fragment (leading comma) or csv/tsv cells
 # (leading sep); "" when enrichment is off. A not-looked-up or failed IP is null/blank.
@@ -603,7 +709,7 @@ function json_escape(s,    out, i, n, c, v) {
 function build_countries(    ip, cc) {
     nc_total = 0
     for (ip in counts) {
-        if (counts[ip] <= threshold) continue
+        if (!is_flagged(ip)) continue
         if ((ip in rep_has) && rep_score[ip] != "?" && rep_country[ip] != "") cc = rep_country[ip]
         else cc = "??"
         if (!(cc in cc_ips)) cc_list[++nc_total] = cc
@@ -642,7 +748,7 @@ function emit_structured(    ip, sep, flg, first, i) {
         for (ip in counts) {
             printf "%s\n    {\"ip\": \"%s\", \"attempts\": %d, \"failed\": %d, \"invalid\": %d, \"preauth\": %d, \"flagged\": %s%s}", \
                    (first ? "" : ","), json_escape(ip), counts[ip], ipf[ip] + 0, ipi[ip] + 0, ipp[ip] + 0, \
-                   (counts[ip] > threshold ? "true" : "false"), rep_json(ip)
+                   (is_flagged(ip) ? "true" : "false"), rep_json(ip)
             first = 0
         }
         printf "%s]\n}\n", (first ? "" : "\n  ")
@@ -653,7 +759,7 @@ function emit_structured(    ip, sep, flg, first, i) {
     printf "ip%sattempts%sfailed%sinvalid%spreauth%sflagged%s\n", sep, sep, sep, sep, sep, \
            (enrich ? sep "abuse_score" sep "abuse_reports" sep "abuse_country" : "")
     for (ip in counts) {
-        flg = (counts[ip] > threshold) ? "true" : "false"
+        flg = is_flagged(ip) ? "true" : "false"
         printf "%s%s%d%s%d%s%d%s%d%s%s%s\n", ip, sep, counts[ip], sep, ipf[ip] + 0, sep, ipi[ip] + 0, sep, ipp[ip] + 0, sep, flg, rep_cells(ip, sep)
     }
 }
@@ -793,7 +899,7 @@ if [ "$FOLLOW" -eq 1 ]; then
     # would defer it until tail -F returned, which never happens. LC_ALL=C makes
     # awk treat the log as bytes, so odd bytes in an attacker-controlled username
     # cannot trigger a locale warning or change matching.
-    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=text "$AWK_ENGINE" <&3 &
+    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=text -v window="$WINDOW" "$AWK_ENGINE" <&3 &
     AWK_PID=$!
 
     # If tail exits on its own (e.g. the file becomes unreadable), awk reaches EOF
@@ -847,7 +953,7 @@ else
         # silently running the enrichment over an empty set and exiting 0 with the
         # reputation fields all null (which would read as "looked up, no data"). The
         # render pass below is guarded the same way.
-        if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=csv "$AWK_ENGINE" "$LOGFILE" > "$FLAGCSV"; then
+        if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=csv -v window="$WINDOW" "$AWK_ENGINE" "$LOGFILE" > "$FLAGCSV"; then
             echo "[ERROR] Analysis failed while selecting flagged IPs for enrichment." >&2
             exit 1
         fi
@@ -865,7 +971,7 @@ else
     # [ERROR], never a silent exit 0 with empty or partial output. This matters most for
     # the structured exports, whose advertised use is redirecting stdout into a file or
     # a SIEM, where an empty file with success would look like a clean "0 attackers".
-    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" -v enrich="$ENRICH" -v repfile="$REPFILE" "$AWK_ENGINE" "$LOGFILE"; then
+    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" -v enrich="$ENRICH" -v repfile="$REPFILE" -v window="$WINDOW" "$AWK_ENGINE" "$LOGFILE"; then
         echo "[ERROR] Analysis failed while processing $LOGFILE." >&2
         exit 1
     fi

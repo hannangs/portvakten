@@ -111,6 +111,7 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 |---|---|---|---|
 | `-f` | `--file` | Log file to analyse | `/var/log/auth.log` |
 | `-t` | `--threshold` | Matched auth-event lines before an alert | `5` |
+| | `--window <minutes>` | Flag an IP for more than `--threshold` events within a sliding window of this many minutes, instead of cumulatively (needs ISO 8601 timestamps) | off |
 | `-w` | `--follow` | Watch the log in real time with tail -F; Ctrl+C to stop | off |
 | `-p` | `--include-preauth` | Also count `[preauth]` disconnect lines (noisy) | off |
 | `-s` | `--stats` | Print a statistics summary instead of the alert list (one-time mode) | off |
@@ -123,6 +124,28 @@ Use `Ctrl+C` to stop. Add `--include-preauth` to also monitor pre-auth disconnec
 
 Invalid input (missing file, non-numeric threshold, unknown flag) prints a clear
 error message to stderr and exits with code 1 - no uncontrolled crashes.
+
+## Time-windowed detection
+
+By default Portvakten counts cumulatively: an IP is flagged once its total matched events
+exceed the threshold, however long that takes. `--window <minutes>` switches to a sliding
+window, so an IP is flagged only when more than `--threshold` events fall within that many
+minutes (fail2ban style). This catches real bursts and ignores a slow, harmless trickle
+that would eventually cross a cumulative count.
+
+```bash
+# Flag an IP that makes more than 5 attempts within any 10-minute span.
+./portvakten.sh -f /var/log/auth.log -t 5 --window 10
+```
+
+It needs well-formed ISO 8601 timestamps in the log (`2027-01-02T10:00:01+01:00`), which
+is what modern rsyslog writes; the timestamp's shape is validated, not its calendar values,
+so a well-formed but nonsensical date (say, month 99) is taken at face value, and a line
+whose timestamp cannot be parsed at all is still counted but is skipped for windowing. It
+works in every mode (`--stats`, `--format`, `--enrich`, and `--follow`), and in `--follow`
+it also keeps memory flat by ageing out IPs with no recent activity, so an IP that falls
+quiet for longer than the window and then bursts again is alerted again. The window assumes
+the log is in chronological order, as `auth.log` and `--follow` both are.
 
 ## Statistics
 
