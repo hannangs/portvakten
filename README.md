@@ -182,6 +182,15 @@ export ABUSEIPDB_API_KEY=your_key_here
 ./portvakten.sh -f /var/log/auth.log -t 5 -p --stats --enrich
 ```
 
+With `--stats` or `--format json`, `--enrich` also groups the flagged IPs by country, so
+you can see where the traffic concentrates (busiest country first):
+
+```
+[*] Flagged by country:
+    RO: 300 attempts from 5 IPs
+    CN: 120 attempts from 2 IPs
+```
+
 **Privacy note:** enrichment sends each flagged IP to AbuseIPDB over the network. That is
 the point of the lookup, but it does mean the attacker IPs leave the machine; the default
 (offline) behaviour is unchanged when `--enrich` is not given. A lookup that fails (no

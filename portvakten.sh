@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.9.0"
+VERSION="1.10.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -47,9 +47,10 @@ Options:
                             SIEM or map. One-time only (not with --follow).
       --enrich              Look up each flagged IP on AbuseIPDB and add its abuse
                             score, report count and country to the report and the
-                            json/csv/tsv export. One-time only. Needs jq and an API
-                            key in the ABUSEIPDB_API_KEY environment variable; the
-                            flagged IPs are sent to AbuseIPDB for the lookup.
+                            json/csv/tsv export. With --stats or --format json it also
+                            adds a breakdown of attempts by country. One-time only.
+                            Needs jq and an API key in the ABUSEIPDB_API_KEY
+                            environment variable; the flagged IPs are sent to AbuseIPDB.
   -v, --version             Show version and exit
   -h, --help                Show this help text and exit
 
@@ -598,13 +599,44 @@ function json_escape(s,    out, i, n, c, v) {
 # Emit every source IP as a record, in no guaranteed order (pipe through sort if you
 # want ordering). Both the csv/tsv table and the json document are built here, so the
 # two never drift. flagged is true when the IP is over the threshold.
-function emit_structured(    ip, sep, flg, first) {
+# Aggregate flagged IPs by AbuseIPDB country (enrich only); unknown/failed -> "??".
+function build_countries(    ip, cc) {
+    nc_total = 0
+    for (ip in counts) {
+        if (counts[ip] <= threshold) continue
+        if ((ip in rep_has) && rep_score[ip] != "?" && rep_country[ip] != "") cc = rep_country[ip]
+        else cc = "??"
+        if (!(cc in cc_ips)) cc_list[++nc_total] = cc
+        cc_ips[cc]++
+        cc_att[cc] += counts[ip]
+    }
+}
+# Selection sort the country list by attempts desc, ties by code ascending.
+function rank_countries(    i, j, best, t) {
+    for (i = 1; i < nc_total; i++) {
+        best = i
+        for (j = i + 1; j <= nc_total; j++)
+            if (cc_att[cc_list[j]] > cc_att[cc_list[best]] ||
+                (cc_att[cc_list[j]] == cc_att[cc_list[best]] && cc_list[j] < cc_list[best])) best = j
+        if (best != i) { t = cc_list[i]; cc_list[i] = cc_list[best]; cc_list[best] = t }
+    }
+}
+
+function emit_structured(    ip, sep, flg, first, i) {
     if (fmt == "json") {
         printf "{\n"
         printf "  \"logfile\": \"%s\",\n", json_escape(ENVIRON["PV_LOGFILE"])
         printf "  \"threshold\": %d,\n", threshold
         printf "  \"summary\": {\"total_attempts\": %d, \"unique_source_ips\": %d, \"over_threshold\": %d},\n", total, uniq_count(), over_count()
         printf "  \"attack_types\": {\"failed\": %d, \"invalid\": %d, \"preauth\": %d},\n", type_failed, type_invalid, type_preauth
+        if (enrich) {
+            build_countries()
+            rank_countries()
+            printf "  \"countries\": ["
+            for (i = 1; i <= nc_total; i++)
+                printf "%s{\"code\": \"%s\", \"ips\": %d, \"attempts\": %d}", (i == 1 ? "" : ", "), json_escape(cc_list[i]), cc_ips[cc_list[i]], cc_att[cc_list[i]]
+            printf "],\n"
+        }
         printf "  \"sources\": ["
         first = 1
         for (ip in counts) {
@@ -651,6 +683,20 @@ END {
         printf "    Failed password:     %d\n", type_failed
         printf "    Invalid user:        %d\n", type_invalid
         printf "    Pre-auth probes:     %d\n", type_preauth
+
+        # Country breakdown, only when --enrich gave us a country per flagged IP.
+        if (enrich) {
+            build_countries()
+            rank_countries()
+            print ""
+            print "[*] Flagged by country:"
+            if (nc_total == 0) {
+                print "    (none)"
+            } else {
+                for (i = 1; i <= nc_total; i++)
+                    printf "    %s: %d attempts from %d IP%s\n", cc_list[i], cc_att[cc_list[i]], cc_ips[cc_list[i]], (cc_ips[cc_list[i]] == 1 ? "" : "s")
+            }
+        }
 
         print ""
         print "[*] Top usernames tried:"

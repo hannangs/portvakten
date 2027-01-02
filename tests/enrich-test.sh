@@ -42,6 +42,10 @@ cat > "$STUB" <<'STUBEOF'
 #!/bin/sh
 case "$1" in
   203.0.113.9)    echo '{"data":{"abuseConfidenceScore":100,"totalReports":1523,"countryCode":"NL"}}' ;;
+  203.0.113.10)   echo '{"data":{"abuseConfidenceScore":100,"totalReports":900,"countryCode":"NL"}}' ;;
+  198.51.100.8)   echo '{"data":{"abuseConfidenceScore":100,"totalReports":50,"countryCode":"CN"}}' ;;
+  203.0.113.20)   echo '{"data":{"abuseConfidenceScore":100,"totalReports":10,"countryCode":"ZA"}}' ;;
+  203.0.113.21)   echo '{"data":{"abuseConfidenceScore":100,"totalReports":10,"countryCode":"AR"}}' ;;
   2001:db8:aa::7) echo '{"data":{"abuseConfidenceScore":65,"totalReports":42,"countryCode":"DE"}}' ;;
   *)              echo '{"data":{"abuseConfidenceScore":0,"totalReports":0,"countryCode":"ZZ"}}' ;;
 esac
@@ -137,7 +141,49 @@ else
 fi
 rm -rf "$SHIMDIR"
 
-# --- 9. No leftover reputation/flag temp files (scoped to our TMPDIR) ---
+# --- 9. Country breakdown (--stats and json, --enrich only) ---
+# On the main log: 203.0.113.9 -> NL (6), 2001:db8:aa::7 -> DE (7); sorted by attempts.
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$L" -t 5 --stats --enrich > "$OUT" 2>&1
+assert_has 'cc header' '[*] Flagged by country:'     'country: breakdown section present in --stats'
+assert_has 'cc de'     'DE: 7 attempts from 1 IP'    'country: DE line (one IP, sorted first by attempts)'
+assert_has 'cc nl'     'NL: 6 attempts from 1 IP'    'country: NL line'
+# Without --enrich there is no country section (no country data to aggregate).
+./portvakten.sh -f "$L" -t 5 --stats > "$OUT" 2>&1
+assert_lacks 'cc none' 'Flagged by country' 'country: no breakdown without --enrich'
+# Aggregation across two IPs in one country, and the json countries array.
+CCLOG="$TMP_DIR/cc.log"; : > "$CCLOG"
+for i in 1 2 3 4 5 6;       do printf '2027-01-02T11:00:%02d+01:00 h sshd-session[4%d]: Invalid user a from 203.0.113.9 port 40%d\n'  "$i" "$i" "$i" >> "$CCLOG"; done
+for i in 1 2 3 4 5 6 7 8;   do printf '2027-01-02T11:01:%02d+01:00 h sshd-session[5%d]: Invalid user a from 203.0.113.10 port 50%d\n' "$i" "$i" "$i" >> "$CCLOG"; done
+for i in 1 2 3 4 5 6 7;     do printf '2027-01-02T11:02:%02d+01:00 h sshd-session[6%d]: Invalid user a from 198.51.100.8 port 60%d\n' "$i" "$i" "$i" >> "$CCLOG"; done
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$CCLOG" -t 5 --stats --enrich > "$OUT" 2>&1
+assert_has 'cc agg nl' 'NL: 14 attempts from 2 IPs' 'country: two IPs in one country aggregated'
+assert_has 'cc agg cn' 'CN: 7 attempts from 1 IP'   'country: single-IP country line'
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$CCLOG" -t 5 --format json --enrich > "$OUT" 2>&1
+assert_has 'cc json' '"countries": [{"code": "NL", "ips": 2, "attempts": 14}, {"code": "CN", "ips": 1, "attempts": 7}]' 'country: json countries array (sorted by attempts)'
+# Failed lookups group under "??".
+PV_ABUSE_FETCH="$FAILSTUB" ./portvakten.sh -f "$L" -t 5 --stats --enrich > "$OUT" 2>&1
+assert_has 'cc unknown' '??: 13 attempts from 2 IPs' 'country: failed lookups grouped as ??'
+# Tie-break: equal attempts sort by country code ascending (AR before ZA).
+TIELOG="$TMP_DIR/tie.log"; : > "$TIELOG"
+for i in 1 2 3 4 5 6; do printf '2027-01-02T12:00:%02d+01:00 h sshd-session[7%d]: Invalid user a from 203.0.113.20 port 70%d\n' "$i" "$i" "$i" >> "$TIELOG"; done
+for i in 1 2 3 4 5 6; do printf '2027-01-02T12:01:%02d+01:00 h sshd-session[8%d]: Invalid user a from 203.0.113.21 port 80%d\n' "$i" "$i" "$i" >> "$TIELOG"; done
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$TIELOG" -t 5 --format json --enrich > "$OUT" 2>&1
+assert_has 'cc tie' '"countries": [{"code": "AR", "ips": 1, "attempts": 6}, {"code": "ZA", "ips": 1, "attempts": 6}]' 'country: equal attempts tie-break by code ascending'
+# No flagged IPs: the country section shows (none), like the usernames section.
+NONELOG="$TMP_DIR/none.log"; : > "$NONELOG"
+for i in 1 2; do printf '2027-01-02T12:02:%02d+01:00 h sshd-session[9%d]: Invalid user a from 203.0.113.9 port 90%d\n' "$i" "$i" "$i" >> "$NONELOG"; done
+PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$NONELOG" -t 5 --stats --enrich > "$OUT" 2>&1
+assert_has 'cc none hdr'  '[*] Flagged by country:' 'country: header present when nothing flagged'
+# Scope the "(none)" check to the country section, since the empty suspected-attackers
+# list also prints "(none)" and would otherwise make this pass on the unfixed code.
+cc_section=$(sed -n '/\[\*\] Flagged by country:/,/\[\*\] Top usernames tried:/p' "$OUT")
+if grep -qF '(none)' <<< "$cc_section"; then
+    pass 'country: shows (none) when nothing flagged'
+else
+    fail 'country: shows (none) when nothing flagged'
+fi
+
+# --- 10. No leftover reputation/flag temp files (scoped to our TMPDIR) ---
 leftover=$(find "$TMP_DIR" -maxdepth 1 \( -name 'portvakten-rep.*' -o -name 'portvakten-flag.*' \) 2>/dev/null | wc -l)
 if [ "$leftover" -eq 0 ]; then
     pass 'cleanup: no leftover reputation/flag temp files'

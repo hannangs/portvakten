@@ -43,14 +43,14 @@ detector already counts it, and is never stored or printed.
   build. Two related stats fall out for free: the most-guessed usernames (root, admin,
   test, and so on) and how many distinct usernames an attacker tried (a high count is an
   enumeration signal).
-- **Country breakdown**: count attempts by the source IP's registered country. To stay
-  offline (so no IP is sent to any third party), look the IP up against a local GeoIP
-  database (for example MaxMind GeoLite2-Country or the DB-IP lite set) and keep only
-  the per-country totals. Two honest limits to document: it reports where the IP is
-  registered, which for attacks is often a hosting provider and not the operator; and it
-  shows nothing on the RFC 5737 sample logs, so it only becomes meaningful once the Pi
-  honeypot is collecting real traffic. It shares the offline-lookup concern with the
-  AbuseIPDB work in Phase 4, so the two can share plumbing.
+- ~~**Country breakdown**~~ (partly done): with `--enrich`, `--stats` and `--format json`
+  now group the flagged IPs by country (attempts and IP count per country, busiest first),
+  built from the AbuseIPDB country data. Still open: a fully offline version that needs no
+  `--enrich`, looking the IP up against a local GeoIP database (for example MaxMind
+  GeoLite2-Country or the DB-IP lite set). Two honest limits to document for that: it
+  reports where the IP is registered, which for attacks is often a hosting provider and
+  not the operator; and it shows nothing on the RFC 5737 sample logs, so it only becomes
+  meaningful against real honeypot traffic.
 
 - ~~**Structured export (CSV / TSV / JSON)**~~ (done): `--format csv|tsv|json` emits one
   record per source IP (attempts, per-type breakdown, flagged) on stdout with no banner,
