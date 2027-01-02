@@ -58,5 +58,8 @@ jobs:
       - name: AbuseIPDB enrichment tests (offline, stubbed)
         run: bash tests/enrich-test.sh
 
+      - name: Time-window tests
+        run: bash tests/window-test.sh
+
       - name: Stress test (exact counts and injection)
         run: bash tests/stress-test.sh --sizes "3000 6000"
