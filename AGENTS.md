@@ -46,6 +46,10 @@ Agents MUST:
 - Apply the relevant skill in `.opencode/skills/` and note which skills were used in
   the pull request.
 - State in each pull request what changed, why, how AI was used, and which tests ran.
+- Author commits under the AI's own identity (for example `Claude
+  <noreply@anthropic.com>`), not a human's, with an `Assisted-by: Claude` trailer. The
+  disclosure lives in the authorship and the trailer, never in a human byline; a human
+  still reviews and merges.
 
 ## Skills
 
