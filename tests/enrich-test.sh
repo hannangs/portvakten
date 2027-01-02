@@ -18,6 +18,9 @@ TMP_DIR="$(mktemp -d "$TMP_ROOT/portvakten-enrich.XXXXXX")"
 # shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
 cleanup() { rm -f -- "${TMP_DIR:?}"/*; rmdir -- "$TMP_DIR" 2>/dev/null || true; }
 trap cleanup EXIT
+# Scope Portvakten's own temp files (reputation/flag tables) into our dir, so the
+# leftover-file check below is not a global /tmp scan.
+export TMPDIR="$TMP_DIR"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -112,11 +115,34 @@ assert_reject() { # label ; runs WITHOUT the stub so the real key/curl checks ap
 assert_reject 'reject: --enrich with no API key' -t 5 --enrich
 assert_reject 'reject: --enrich with --follow'   -t 5 --enrich --follow
 
-# --- 8. No leftover reputation temp files ---
-if [ "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'portvakten-rep.*' 2>/dev/null | wc -l)" -eq 0 ]; then
-    pass 'cleanup: no leftover reputation temp files'
+# --- 8. Discovery-pass failure exits 1, not a silent enriched exit 0 ---
+# The flagged-IP discovery awk is guarded like the render pass: a shim makes that awk
+# (the one with fmt=csv) fail, and we assert exit 1 + [ERROR] + no success output,
+# rather than an exit-0 report with every reputation field silently null.
+realawk=$(command -v awk)
+SHIMDIR="$TMP_DIR/awkshim-disc"; mkdir -p "$SHIMDIR"
+{
+    printf '#!/bin/sh\n'
+    # shellcheck disable=SC2016  # literal $@/$a are meant for the generated shim, not here
+    printf 'for a in "$@"; do case "$a" in fmt=csv) echo "discovery awk forced failure" >&2; exit 2;; esac; done\n'
+    printf 'exec %s "$@"\n' "$realawk"
+} > "$SHIMDIR/awk"
+chmod +x "$SHIMDIR/awk"
+disc_rc=0
+PATH="$SHIMDIR:$PATH" PV_ABUSE_FETCH="$STUB" ./portvakten.sh -f "$L" -t 5 --format json --enrich >"$TMP_DIR/so" 2>"$TMP_DIR/se" || disc_rc=$?
+if [ "$disc_rc" -eq 1 ] && grep -q '\[ERROR\]' "$TMP_DIR/se" && [ ! -s "$TMP_DIR/so" ]; then
+    pass 'discovery failure: exits 1 with [ERROR] and no success output'
 else
-    fail 'cleanup: no leftover reputation temp files'
+    fail "discovery failure: exits 1 with [ERROR] and no success output (rc=$disc_rc)"
+fi
+rm -rf "$SHIMDIR"
+
+# --- 9. No leftover reputation/flag temp files (scoped to our TMPDIR) ---
+leftover=$(find "$TMP_DIR" -maxdepth 1 \( -name 'portvakten-rep.*' -o -name 'portvakten-flag.*' \) 2>/dev/null | wc -l)
+if [ "$leftover" -eq 0 ]; then
+    pass 'cleanup: no leftover reputation/flag temp files'
+else
+    fail 'cleanup: no leftover reputation/flag temp files'
 fi
 
 # --- Summary ---

@@ -761,12 +761,18 @@ else
     # isolated in abuse_lookup and overridable via PV_ABUSE_FETCH, so the tests run
     # offline; one IP's lookup failing is marked unknown and never aborts the run.
     REPFILE=""
+    FLAGCSV=""
     if [ "$ENRICH" -eq 1 ]; then
         REPFILE=$(mktemp "${TMPDIR:-/tmp}/portvakten-rep.XXXXXX") || {
             echo "[ERROR] Could not create a temporary file for enrichment." >&2
             exit 1
         }
-        trap 'rm -f "$REPFILE"' EXIT
+        FLAGCSV=$(mktemp "${TMPDIR:-/tmp}/portvakten-flag.XXXXXX") || {
+            echo "[ERROR] Could not create a temporary file for enrichment." >&2
+            rm -f "$REPFILE"
+            exit 1
+        }
+        trap 'rm -f "$REPFILE" "$FLAGCSV"' EXIT
 
         abuse_lookup() {   # $1=ip; prints "ip<TAB>score<TAB>reports<TAB>country", score=? on failure
             local ip="$1" json score reports country
@@ -790,10 +796,19 @@ else
             printf '%s\t%s\t%s\t%s\n' "$ip" "$score" "$reports" "$country"
         }
 
-        # First pass: the flagged IPs (csv flagged column == true), same filters applied.
+        # Discovery pass: run the analysis once to a csv temp file to find the flagged
+        # IPs. This awk is GUARDED: if it fails we exit 1 with [ERROR] rather than
+        # silently running the enrichment over an empty set and exiting 0 with the
+        # reputation fields all null (which would read as "looked up, no data"). The
+        # render pass below is guarded the same way.
+        if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=csv "$AWK_ENGINE" "$LOGFILE" > "$FLAGCSV"; then
+            echo "[ERROR] Analysis failed while selecting flagged IPs for enrichment." >&2
+            exit 1
+        fi
+        # Look up each flagged IP (csv flagged column == true) from that verified output.
         while IFS= read -r ip; do
             [ -n "$ip" ] && abuse_lookup "$ip" >> "$REPFILE"
-        done < <(PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=csv "$AWK_ENGINE" "$LOGFILE" | awk -F, 'NR>1 && $NF=="true" { print $1 }')
+        done < <(awk -F, 'NR>1 && $NF=="true" { print $1 }' "$FLAGCSV")
     fi
 
     # One-time mode (default): scan the whole file and report IPs over the
