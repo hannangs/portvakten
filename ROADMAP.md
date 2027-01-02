@@ -25,12 +25,18 @@ Everything else builds on this, so it came first.
 
 - ~~**Time-windowed thresholds**~~ (#15, done): `--window <minutes>` flags an IP for more
   than `--threshold` events within a sliding window, instead of cumulatively, using a
-  per-IP ring of the last `threshold+1` event timestamps. Parses ISO 8601 timestamps with
-  a mawk-safe epoch calculation (no `mktime`).
+  per-IP ring of the last `threshold+1` event timestamps, with a mawk-safe epoch
+  calculation (no `mktime`).
 - ~~**Bounded memory**~~ (#16, done): with `--window` in `--follow`, stale per-IP state is
   aged out so a long run keeps a flat memory footprint.
+- ~~**Timestamp format support**~~ (done): `--window` auto-detects both timestamp styles
+  sshd logs use, ISO 8601 and traditional BSD syslog (`Jan  2 10:00:01`), per line. The
+  traditional style has no year, so the host's current year is assumed, with a future-dated
+  line read as the previous year's to keep a log that spans New Year in order.
 
-Both are done, built together as the roadmap planned (both needed the timestamp).
+All done, built together as the roadmap planned (all needed the timestamp). The one-time
+scan's cumulative detection, stats and exports never read the timestamp, so they work on any
+log format regardless of date style; only `--window` parses it.
 
 ## Phase 3: Traffic statistics and visibility
 

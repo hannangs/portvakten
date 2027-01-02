@@ -6,7 +6,7 @@
 #
 # Author: Hannangs
 
-VERSION="1.11.0"
+VERSION="1.12.0"
 
 # --- Default values ---
 LOGFILE="/var/log/auth.log"   # Log file to analyse; override with -f/--file
@@ -158,6 +158,13 @@ if [ "$WINDOW_SET" -eq 1 ] && ! [[ "$WINDOW" =~ ^[1-9][0-9]{0,8}$ ]]; then
     echo "[ERROR] --window must be a positive integer number of minutes (omit it for cumulative): $WINDOW" >&2
     exit 1
 fi
+
+# Traditional BSD syslog timestamps ("Jan  2 10:00:01") carry no year, so --window infers
+# one: the host's current year, with a date more than a day ahead of now read as last
+# year's (a log that spans New Year). PV_SYSLOG_YEAR / PV_NOW_EPOCH let the tests pin these
+# so windowed results never depend on the day the tests happen to run.
+SYSLOG_YEAR="${PV_SYSLOG_YEAR:-$(date +%Y)}"
+NOW_EPOCH="${PV_NOW_EPOCH:-$(date +%s)}"
 
 # --stats summarises a whole log at once, so it only makes sense on a finite file,
 # not on an endless --follow stream.
@@ -467,6 +474,11 @@ BEGIN {
     agg = (stats || structured)
     # --window <minutes>: flag an IP for more than `threshold` events within win_secs.
     win_secs = window * 60
+    # Month-name lookup so event_epoch() can read traditional BSD syslog timestamps.
+    if (window > 0) {
+        split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mname, " ")
+        for (mni = 1; mni <= 12; mni++) month_num[mname[mni]] = mni
+    }
     # json_escape needs each byte's numeric value to escape C0 control characters.
     # Under LC_ALL=C, sprintf("%c", n) is the single byte n, so this maps byte->value.
     if (fmt == "json") for (oi = 1; oi <= 255; oi++) ord[sprintf("%c", oi)] = oi
@@ -519,6 +531,33 @@ function parse_iso8601(s,    y, mo, d, hh, mi, ss, rest, sign, oh, om, off) {
         off = sign * (oh * 3600 + om * 60)
     }
     return days_from_civil(y, mo, d) * 86400 + hh * 3600 + mi * 60 + ss - off
+}
+# Parse a traditional BSD syslog timestamp ("Mon D HH:MM:SS", e.g. "Jan  2 10:00:01"),
+# which awk splits into the first three whitespace fields, to epoch seconds, or -1 if it
+# does not match. This format carries no year, so it is taken from syslog_year (the host's
+# current year, which the tests pin via PV_SYSLOG_YEAR); a date that would land more than a
+# day in the future is read as last year's, which handles a log that spans New Year. It
+# carries no timezone either, so the value is the local wall clock taken as-is; window
+# spans are differences between such values, so a consistent offset cancels out.
+function parse_syslog(mon, day, tm,    m, d, hh, mi, ss, yr, ep) {
+    if (!(mon in month_num)) return -1
+    if (day !~ /^[0-9][0-9]?$/) return -1
+    if (tm  !~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) return -1
+    m = month_num[mon]; d = day + 0
+    hh = substr(tm, 1, 2) + 0; mi = substr(tm, 4, 2) + 0; ss = substr(tm, 7, 2) + 0
+    yr = syslog_year + 0
+    ep = days_from_civil(yr, m, d) * 86400 + hh * 3600 + mi * 60 + ss
+    if (now_epoch + 0 > 0 && ep > now_epoch + 86400)
+        ep = days_from_civil(yr - 1, m, d) * 86400 + hh * 3600 + mi * 60 + ss
+    return ep
+}
+# Read the event time from the start of the line, auto-detecting the two formats sshd logs
+# appear with: ISO 8601 (one field, "2027-01-02T10:00:01+01:00", modern rsyslog) or
+# traditional BSD syslog (three fields, "Jan  2 10:00:01"). Returns -1 on neither.
+function event_epoch() {
+    if ($1 ~ /^[0-9][0-9][0-9][0-9]-/) return parse_iso8601($1)
+    if ($1 in month_num)               return parse_syslog($1, $2, $3)
+    return -1
 }
 # Record an event for windowed detection: push its timestamp into the IP's ring of the
 # last (threshold+1) timestamps, and latch wflagged[ip] when that many events fall inside
@@ -598,7 +637,7 @@ function rep_suffix(ip) {
     # --window: record the event time for sliding-window detection. A line whose
     # timestamp we cannot parse still counts cumulatively but is skipped for windowing.
     if (window > 0) {
-        evts = parse_iso8601($1)
+        evts = event_epoch()
         if (evts >= 0) {
             window_mark(ip, evts)
             now_t = evts
@@ -899,7 +938,7 @@ if [ "$FOLLOW" -eq 1 ]; then
     # would defer it until tail -F returned, which never happens. LC_ALL=C makes
     # awk treat the log as bytes, so odd bytes in an attacker-controlled username
     # cannot trigger a locale warning or change matching.
-    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=text -v window="$WINDOW" "$AWK_ENGINE" <&3 &
+    LC_ALL=C awk "${AWK_IOPT[@]}" -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=1 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=text -v window="$WINDOW" -v syslog_year="$SYSLOG_YEAR" -v now_epoch="$NOW_EPOCH" "$AWK_ENGINE" <&3 &
     AWK_PID=$!
 
     # If tail exits on its own (e.g. the file becomes unreadable), awk reaches EOF
@@ -953,7 +992,7 @@ else
         # silently running the enrichment over an empty set and exiting 0 with the
         # reputation fields all null (which would read as "looked up, no data"). The
         # render pass below is guarded the same way.
-        if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=csv -v window="$WINDOW" "$AWK_ENGINE" "$LOGFILE" > "$FLAGCSV"; then
+        if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats=0 -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt=csv -v window="$WINDOW" -v syslog_year="$SYSLOG_YEAR" -v now_epoch="$NOW_EPOCH" "$AWK_ENGINE" "$LOGFILE" > "$FLAGCSV"; then
             echo "[ERROR] Analysis failed while selecting flagged IPs for enrichment." >&2
             exit 1
         fi
@@ -971,7 +1010,7 @@ else
     # [ERROR], never a silent exit 0 with empty or partial output. This matters most for
     # the structured exports, whose advertised use is redirecting stdout into a file or
     # a SIEM, where an empty file with success would look like a clean "0 attackers".
-    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" -v enrich="$ENRICH" -v repfile="$REPFILE" -v window="$WINDOW" "$AWK_ENGINE" "$LOGFILE"; then
+    if ! PV_LOGFILE="$LOGFILE" LC_ALL=C awk -v threshold="$THRESHOLD" -v preauth="$INCLUDE_PREAUTH" -v follow=0 -v stats="$STATS" -v skip_private="$SKIP_PRIVATE" -v skip_prefix="$SKIP_PREFIX" -v fmt="$FORMAT" -v enrich="$ENRICH" -v repfile="$REPFILE" -v window="$WINDOW" -v syslog_year="$SYSLOG_YEAR" -v now_epoch="$NOW_EPOCH" "$AWK_ENGINE" "$LOGFILE"; then
         echo "[ERROR] Analysis failed while processing $LOGFILE." >&2
         exit 1
     fi
